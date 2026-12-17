@@ -46,7 +46,10 @@ h2{font-size:1.05rem;margin:18px 0 8px;color:var(--muted);font-weight:600;text-t
 .btn.block{width:100%}
 .btn.sm{min-height:40px;padding:6px 12px;font-weight:500}
 .btn:disabled{opacity:.5;cursor:default}
-a.btn{text-decoration:none}
+a{color:var(--accent)}
+a.btn{text-decoration:none;color:inherit}
+a.btn.primary{color:var(--accent-text)}
+.hint a{color:inherit;text-decoration:underline}
 .chips{display:flex;gap:6px;flex-wrap:wrap}
 .chip{min-width:40px;min-height:40px;padding:6px 10px;border-radius:999px;border:1px solid var(--line);background:var(--chip);font-weight:600}
 .chip.on{background:var(--chip-on);color:#fff;border-color:var(--chip-on)}
@@ -120,7 +123,7 @@ th{color:var(--muted);font-weight:600;font-size:.78rem}
    berechnen, nie hart löschen, jede Eingabe sofort schreiben.
    ========================================================= */
 
-const APP_VERSION = '0.3.1';
+const APP_VERSION = '0.3.2';
 const DB_NAME = 'rb-training';
 const SCHEMA_VERSION = 2;
 const USER_STORES = ['settings','exercises','templates','workouts','sets','bodyweight','foods','recipes','diary','meals'];
@@ -1010,21 +1013,25 @@ async function buildProtocol(w, s, exMap){
 /* ---------- Charts (Inline-SVG) ---------- */
 // series: [{pts:[[x,y]], color, width, dots, dashed, label}], x numerisch (Tagindex), xTicks: [{x,label}], markers:[{x,y,label}]
 function svgLineChart(o){
-  const w = o.w||360, h = o.h||180, padL = 38, padR = 10, padT = 10, padB = 26;
+  const w = o.w||360, h = o.h||180, padL = 38, padT = 10, padB = 26; let padR = 10;
   const all = o.series.flatMap(s => s.pts);
   if (!all.length) return `<div class="muted small">keine Daten</div>`;
-  const xs = all.map(p=>p[0]), ys = all.map(p=>p[1]);
+  const leftS = o.series.filter(s=>s.axis!=='right'), rightS = o.series.filter(s=>s.axis==='right');
+  if (rightS.length) padR = 38;
+  const xs = all.map(p=>p[0]);
   const xMin = Math.min(...xs), xMax = Math.max(...xs);
-  let yMin = o.yMin!==undefined ? o.yMin : Math.min(...ys), yMax = o.yMax!==undefined ? o.yMax : Math.max(...ys);
-  if (yMax - yMin < 1e-9){ yMin -= 1; yMax += 1; } else { const pad = (yMax-yMin)*0.08; if (o.yMin===undefined) yMin -= pad; yMax += pad; }
+  const range = (ser, yMinO, yMaxO) => { const ys = ser.flatMap(s=>s.pts.map(p=>p[1])); if (!ys.length) return [0,1]; let a = yMinO!==undefined ? yMinO : Math.min(...ys), b = yMaxO!==undefined ? yMaxO : Math.max(...ys); if (b-a < 1e-9){ a -= 1; b += 1; } else { const pad = (b-a)*0.08; if (yMinO===undefined) a -= pad; b += pad; } return [a,b]; };
+  const [yMin, yMax] = range(leftS, o.yMin, o.yMax); const [rMin, rMax] = range(rightS, o.rMin, o.rMax);
   const X = x => padL + (xMax===xMin ? (w-padL-padR)/2 : (x-xMin)/(xMax-xMin)*(w-padL-padR));
   const Y = y => padT + (1-(y-yMin)/(yMax-yMin))*(h-padT-padB);
+  const YR = y => padT + (1-(y-rMin)/(rMax-rMin))*(h-padT-padB);
   const yTicks = 4; let g = '';
-  for (let i=0;i<=yTicks;i++){ const v = yMin + (yMax-yMin)*i/yTicks; g += `<line x1="${padL}" x2="${w-padR}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" stroke-width="1"/><text x="${padL-4}" y="${Y(v)+4}" font-size="10" text-anchor="end" fill="var(--muted)">${o.yFmt?o.yFmt(v):fmtNum(v,0)}</text>`; }
+  for (let i=0;i<=yTicks;i++){ const v = yMin + (yMax-yMin)*i/yTicks; g += `<line x1="${padL}" x2="${w-padR}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" stroke-width="1"/><text x="${padL-4}" y="${Y(v)+4}" font-size="10" text-anchor="end" fill="var(--muted)">${o.yFmt?o.yFmt(v):fmtNum(v,0)}</text>`;
+    if (rightS.length){ const rv = rMin + (rMax-rMin)*i/yTicks; g += `<text x="${w-padR+4}" y="${Y(v)+4}" font-size="10" text-anchor="start" fill="var(--muted)">${o.rFmt?o.rFmt(rv):fmtNum(rv,0)}</text>`; } }
   (o.xTicks||[]).forEach((t,i,arr) => { const anchor = i===arr.length-1 && arr.length>1 ? 'end' : (i===0 && arr.length>1 ? 'start' : 'middle'); g += `<text x="${X(t.x)}" y="${h-8}" font-size="10" text-anchor="${anchor}" fill="var(--muted)">${esc(t.label)}</text>`; });
-  o.series.forEach(s => { if (!s.pts.length) return; const d = s.pts.map((p,i)=>(i?'L':'M')+X(p[0]).toFixed(1)+' '+Y(p[1]).toFixed(1)).join(' ');
+  o.series.forEach(s => { if (!s.pts.length) return; const Yf = s.axis==='right' ? YR : Y; const d = s.pts.map((p,i)=>(i?'L':'M')+X(p[0]).toFixed(1)+' '+Yf(p[1]).toFixed(1)).join(' ');
     g += `<path d="${d}" fill="none" stroke="${s.color||'var(--accent)'}" stroke-width="${s.width||2}" ${s.dashed?'stroke-dasharray="4 3"':''} stroke-linejoin="round" stroke-linecap="round"/>`;
-    if (s.dots) s.pts.forEach(p => { g += `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="${s.dotR||2.5}" fill="${s.color||'var(--accent)'}"/>`; }); });
+    if (s.dots) s.pts.forEach(p => { g += `<circle cx="${X(p[0])}" cy="${Yf(p[1])}" r="${s.dotR||2.5}" fill="${s.color||'var(--accent)'}"/>`; }); });
   (o.markers||[]).forEach(m => { g += `<circle cx="${X(m.x)}" cy="${Y(m.y)}" r="5" fill="none" stroke="var(--ok)" stroke-width="2"/>${m.label?`<text x="${X(m.x)}" y="${Y(m.y)-8}" font-size="9" text-anchor="middle" fill="var(--ok)">${esc(m.label)}</text>`:''}`; });
   const legend = o.series.filter(s=>s.label).map(s=>`<span class="tiny" style="color:${s.color||'var(--accent)'}">■ ${esc(s.label)}</span>`).join(' ');
   return `<svg viewBox="0 0 ${w} ${h}" width="100%" style="display:block">${g}</svg>${legend?`<div class="row wrap" style="gap:10px">${legend}</div>`:''}`;
@@ -1103,12 +1110,50 @@ async function monthReport(mk, s){
   return { inMonth, planned, partial, lines, bwStart, bwEnd, notable, adj:adj.slice(0,2), md };
 }
 
+const CHART_COLORS = ['#3b82f6','#f59e0b','#10b981','#a855f7','#ec4899','#06b6d4','#ef4444','#84cc16'];
+function sessionScore(x){ return x.e1rm!==null ? x.e1rm : x.top * (1 + x.totalReps/Math.max(1,x.sets)/30); } // Vergleichswert, e1RM oder Ersatz über Top-Gewicht und Ø Wdh
+function stagnationOf(ser){ // Einheiten seit dem letzten Bestwert
+  if (ser.length < 3) return { stalled:false, since:0 };
+  let best = -Infinity, bestIdx = -1; ser.forEach((x,i) => { const v = sessionScore(x); if (v > best + 1e-9){ best = v; bestIdx = i; } });
+  const since = ser.length - 1 - bestIdx; return { stalled: since >= 3, since };
+}
+async function renderFortschritt(s){
+  const range = LOCAL.progressRange || '12w';
+  const todayKey = dayKeyFor(now(), s.dayStartHour); const days = { '4w':28, '12w':84, '1y':365, 'all':36500 }[range];
+  const fromKey = addDays(todayKey, -days);
+  const [workouts, bws, exMap, diary] = await Promise.all([getWorkouts(), getBodyweights(), getExerciseMap(), getDiaryAll()]);
+  const byId = new Map(workouts.map(w=>[w.id,w])); const bwMap = bwMapFrom(bws);
+  const counts = new Map(); workouts.filter(w=>w.status==='done' && w.dayKey >= fromKey).forEach(w => (w.exercises||[]).forEach(e => { if (e.status!=='skipped') counts.set(e.exerciseId, (counts.get(e.exerciseId)||0)+1); }));
+  const exIds = [...counts.entries()].filter(([,n])=>n>=2).sort((a,b)=>b[1]-a[1]).slice(0,8).map(([id])=>id);
+  const series = []; const stalls = []; let base = null;
+  for (const id of exIds){ const ex = exMap.get(id); if (!ex) continue; const all = await exerciseStatsSeries(id, ex, byId, bwMap); const ser = all.filter(x => x.dayKey >= fromKey); if (ser.length < 2) continue;
+    if (!base || ser[0].dayKey < base) base = ser[0].dayKey; series.push({ ex, ser }); const st = stagnationOf(all); if (st.stalled) stalls.push({ ex, since:st.since, last: all[all.length-1] }); }
+  base = base || fromKey;
+  const lines = series.map((x,i) => { const first = sessionScore(x.ser[0]); return { pts: x.ser.map(y => [dayIndex(y.dayKey, base), round2(sessionScore(y)/first*100)]), color: CHART_COLORS[i%CHART_COLORS.length], width:2, dots:true, dotR:2, label: x.ex.name }; });
+  const allKeys = series.flatMap(x => x.ser.map(y=>y.dayKey));
+  // Gewicht (7-Tage-Schnitt) und Kalorien (Wochenschnitt) auf Doppelachse
+  const bwIn = bws.filter(b => b.dayKey >= fromKey); const bwPts = []; bwIn.forEach(b => { const st = bwStats(bws, b.dayKey); if (st.avg7!==null) bwPts.push([dayIndex(b.dayKey, fromKey), round2(st.avg7)]); });
+  const intake = new Map(); diary.forEach(e => { if (e.dayKey >= fromKey) intake.set(e.dayKey, (intake.get(e.dayKey)||0) + ((e.nutrients&&e.nutrients.kcal)||0)); });
+  const kcalPts = []; const dayKeys = [...intake.keys()].sort(); dayKeys.forEach(dk => { let sum=0, n=0; for (let i=0;i<7;i++){ const k = addDays(dk,-i); if (intake.has(k) && intake.get(k) >= 800){ sum += intake.get(k); n++; } } if (n>=4) kcalPts.push([dayIndex(dk, fromKey), Math.round(sum/n)]); });
+  const chip = (k, label) => `<button class="chip ${range===k?'on':''}" data-range="${k}">${label}</button>`;
+  app.innerHTML = `<a href="#verlauf" class="muted small">← Verlauf</a><h1>Fortschritt</h1>
+    <div class="chips mb">${chip('4w','4 Wochen')}${chip('12w','12 Wochen')}${chip('1y','1 Jahr')}${chip('all','Alles')}</div>
+    <div class="card"><h2 style="margin-top:0">Kraft, normiert (Start = 100)</h2>
+      ${lines.length ? svgLineChart({ h:220, series:lines, xTicks:xTicksFor(allKeys, base, 5), yFmt:v=>fmtNum(v,0) }) : '<div class="muted small">Mindestens zwei Einheiten pro Übung im Zeitraum nötig.</div>'}
+      <div class="muted tiny mt">Jede Linie ist der e1RM der Übung (bei über 12 Wdh ein Ersatzwert aus Top-Gewicht und Wiederholungen), geteilt durch den Startwert. Laufen Linien waagerecht, stagniert die Übung; laufen sie zusammen, wachsen sie gleich schnell.</div></div>
+    <div class="card"><h2 style="margin-top:0">Stagnation</h2>${stalls.length ? stalls.map(x => `<div class="list-item"><div><b>${esc(x.ex.name)}</b><div class="muted small">kein Bestwert seit ${x.since} Einheiten · zuletzt ${fmtNum(x.last.topRaw!==undefined?x.last.topRaw:x.last.top)} kg × ${x.last.workSets.map(w=>w.reps).join('/')}</div></div><a class="btn sm ghost" href="#verlauf/uebung/${x.ex.id}">›</a></div>`).join('') + '<div class="hint mt small">Reihenfolge der Ursachen: Schlaf und Stress, Defizit zu groß, Sätze zu nah am Versagen, dann erst Variante tauschen oder eine Woche mit einem Satz weniger.</div>' : '<div class="muted small">Keine Übung stagniert (Bestwert jeweils in den letzten 3 Einheiten).</div>'}</div>
+    <div class="card"><h2 style="margin-top:0">Körpergewicht und Kalorien</h2>
+      ${bwPts.length || kcalPts.length ? svgLineChart({ h:200, series:[{pts:bwPts, color:'var(--accent)', width:2.5, label:'Gewicht Ø7 (kg, links)'}, {pts:kcalPts, color:'#f59e0b', width:2, dashed:true, axis:'right', label:'Kalorien Ø7 (rechts)'}], xTicks:xTicksFor([...bwIn.map(b=>b.dayKey), ...dayKeys], fromKey, 5), yFmt:v=>fmtNum(v,1), rFmt:v=>fmtNum(v,0) }) : '<div class="muted small">Noch keine Daten im Zeitraum.</div>'}
+      <div class="muted tiny mt">Fällt das Gewicht bei gleichbleibenden Kalorien nicht mehr, hat sich der Verbrauch angepasst: dann greift das adaptive Ziel.</div></div>`;
+  app.querySelectorAll('[data-range]').forEach(b => b.onclick = async () => { await setLocal('progressRange', b.dataset.range); render(); });
+}
 /* ---------- Verlauf: Screens ---------- */
 async function renderVerlauf(rest){
   const s = await getSettings(); const exMap = await getExerciseMap();
   const [a, b] = rest;
   if (a==='uebung' && b) return renderExerciseHistory(b, s, exMap);
   if (a==='gewicht') return renderBodyweightHistory(s);
+  if (a==='fortschritt') return renderFortschritt(s);
   if (a==='volumen') return renderVolume();
   if (a==='monat') return renderMonth(b, s);
   if (a && b==='bearbeiten') return renderWorkoutEdit(a, s, exMap);
@@ -1122,8 +1167,10 @@ async function renderVerlauf(rest){
   html += `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Körpergewicht</h2><a class="small" href="#verlauf/gewicht">Details ›</a></div>
     <div class="mt">${bwChartHtml(bws, todayKey, 42)}</div>
     <div class="row mt" style="justify-content:space-between"><span class="small">Ø 7 Tage: <b>${bw.avg7!==null?fmtNum(bw.avg7,1)+' kg':'–'}</b></span><span class="small">Tempo: <b>${bw.slopePerWeekPct!==null?(bw.slopePerWeekPct>0?'+':'')+fmtNum(bw.slopePerWeekPct,2)+' %/Wo':'–'}</b></span></div></div>`;
-  html += `<div class="card"><h2 style="margin-top:0">Übungen</h2>${exCounts.size ? [...exCounts.entries()].sort((x,y)=>y[1]-x[1]).map(([id,n]) => { const ex = exMap.get(id); return ex ? `<a class="list-item" href="#verlauf/uebung/${id}" style="text-decoration:none;color:inherit"><span>${esc(ex.name)}</span><span class="muted small">${n} Einheit${n===1?'':'en'} ›</span></a>` : ''; }).join('') : '<div class="muted small">Noch keine Einheiten.</div>'}</div>`;
-  html += `<div class="card"><div class="row" style="justify-content:space-between"><a class="btn sm ghost grow" href="#verlauf/volumen">Wochenvolumen</a>${months.length?`<a class="btn sm ghost grow" href="#verlauf/monat/${months[0]}">Monatsauswertung</a>`:''}</div></div>`;
+  const byIdAll = new Map((await getWorkouts()).map(w=>[w.id,w])); const bwMapAll = bwMapFrom(bws); const stallMap = new Map();
+  for (const [id] of exCounts){ const ex = exMap.get(id); if (!ex) continue; const st = stagnationOf(await exerciseStatsSeries(id, ex, byIdAll, bwMapAll)); if (st.stalled) stallMap.set(id, st.since); }
+  html += `<div class="card"><h2 style="margin-top:0">Übungen</h2>${exCounts.size ? [...exCounts.entries()].sort((x,y)=>y[1]-x[1]).map(([id,n]) => { const ex = exMap.get(id); return ex ? `<a class="list-item" href="#verlauf/uebung/${id}" style="text-decoration:none;color:inherit"><span>${esc(ex.name)}${stallMap.has(id)?' <span class="badge warn">stagniert</span>':''}</span><span class="muted small">${n} Einheit${n===1?'':'en'} ›</span></a>` : ''; }).join('') : '<div class="muted small">Noch keine Einheiten.</div>'}</div>`;
+  html += `<div class="card"><div class="row wrap" style="justify-content:space-between"><a class="btn sm primary grow" href="#verlauf/fortschritt">Fortschritt und Stagnation</a><a class="btn sm ghost grow" href="#verlauf/volumen">Wochenvolumen</a>${months.length?`<a class="btn sm ghost grow" href="#verlauf/monat/${months[0]}">Monatsauswertung</a>`:''}</div></div>`;
   html += `<div class="card"><h2 style="margin-top:0">Einheiten</h2>${done.length ? done.map((w,i)=>`<a class="list-item" href="#verlauf/${w.id}" style="text-decoration:none;color:inherit"><div><b>Einheit ${done.length-i}</b> · ${esc(w.templateNameSnapshot)}${w.source==='paste'?' <span class="badge">Import</span>':''}<div class="muted small">${weekdayName(w.dayKey)} ${fmtDate(w.dayKey)} · ${(w.exercises||[]).filter(e=>e.status!=='skipped').length} Übungen</div></div><span class="muted">›</span></a>`).join('') : '<div class="muted small">Noch keine abgeschlossene Einheit.</div>'}</div>`;
   app.innerHTML = html;
 }
@@ -1381,6 +1428,62 @@ function targetsFor(s, st){
   return { kcal, protein, fat, carbs, deficitPerDay: Math.round(deficit), warn, floored, macroWarn };
 }
 
+/* ---------- EAN-13/EAN-8 Decoder (eigener Fallback ohne BarcodeDetector) ---------- */
+const EAN_L = ['3211','2221','2122','1411','1132','1231','1114','1312','1213','3112'].map(p=>p.split('').map(Number));
+const EAN_G = EAN_L.map(p => p.slice().reverse());
+const EAN_PARITY = ['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL'];
+function eanChecksumOk(code){ const d = code.split('').map(Number); const n = d.length; let sum = 0; for (let i=0;i<n-1;i++){ const w = ((n-1-i)%2===1) ? 3 : 1; sum += d[i]*w; } return (10 - sum%10)%10 === d[n-1]; }
+function eanMatchDigit(runs, tables){ // runs: 4 Breiten; tables: [['L',EAN_L],['G',EAN_G]]
+  const sum = runs.reduce((a,b)=>a+b,0); if (!sum) return null; const norm = runs.map(r => r*7/sum);
+  let best = null;
+  for (const [tag, tbl] of tables) tbl.forEach((pat, digit) => { let d = 0; for (let i=0;i<4;i++) d += Math.abs(norm[i]-pat[i]); if (best===null || d < best.d) best = { digit, tag, d }; });
+  return best && best.d < 1.4 ? best : null;
+}
+function eanDecodeRuns(runs){ // runs: [{dark,len}], Versuch an jeder Startposition
+  const tryAt = (i, nDigitsSide, leftTables) => {
+    const total = 3 + nDigitsSide*4 + 5 + nDigitsSide*4 + 3; if (i + total > runs.length) return null;
+    if (!runs[i].dark) return null;
+    const g = [runs[i].len, runs[i+1].len, runs[i+2].len]; const m = (g[0]+g[1]+g[2])/3; if (m < 1) return null;
+    if (g.some(x => Math.abs(x-m) > m*0.5)) return null;
+    if (i>0 && runs[i-1].len < m*3) return null; // Ruhezone
+    let p = i+3; const digits = []; let parity = '';
+    for (let k=0;k<nDigitsSide;k++){ const r = runs.slice(p, p+4).map(x=>x.len); if (runs[p].dark) return null; const b = eanMatchDigit(r, leftTables); if (!b) return null; digits.push(b.digit); parity += b.tag; p += 4; }
+    const mid = runs.slice(p, p+5); if (mid.length<5 || mid[0].dark) return null; const mm = mid.reduce((a,x)=>a+x.len,0)/5; if (mid.some(x => Math.abs(x.len-mm) > mm*0.6)) return null; p += 5;
+    for (let k=0;k<nDigitsSide;k++){ const r = runs.slice(p, p+4).map(x=>x.len); if (!runs[p].dark) return null; const b = eanMatchDigit(r, [['L',EAN_L]]); if (!b) return null; digits.push(b.digit); p += 4; }
+    const end = runs.slice(p, p+3); if (end.length<3 || !end[0].dark) return null; const em = end.reduce((a,x)=>a+x.len,0)/3; if (end.some(x => Math.abs(x.len-em) > em*0.6)) return null;
+    let code;
+    if (nDigitsSide===6){ const first = EAN_PARITY.indexOf(parity); if (first<0) return null; code = String(first) + digits.join(''); }
+    else { if (parity !== 'LLLL') return null; code = digits.join(''); }
+    return eanChecksumOk(code) ? code : null;
+  };
+  for (let i=1;i<runs.length;i++){ const c13 = tryAt(i, 6, [['L',EAN_L],['G',EAN_G]]); if (c13) return c13; const c8 = tryAt(i, 4, [['L',EAN_L]]); if (c8) return c8; }
+  return null;
+}
+function eanRowRuns(gray, width, y){ // adaptive Schwelle über gleitendes Fenster
+  const row = new Float32Array(width); for (let x=0;x<width;x++) row[x] = gray[y*width+x];
+  const win = Math.max(16, Math.round(width/24)); const pre = new Float64Array(width+1); for (let x=0;x<width;x++) pre[x+1] = pre[x] + row[x];
+  const runs = []; let cur = null;
+  for (let x=0;x<width;x++){ const a = Math.max(0, x-win), b = Math.min(width, x+win); const mean = (pre[b]-pre[a])/(b-a); const dark = row[x] < mean - 6;
+    if (cur && cur.dark===dark) cur.len++; else { cur = { dark, len:1 }; runs.push(cur); } }
+  return runs;
+}
+function eanDecodeGray(gray, width, height){
+  const votes = new Map();
+  const ys = [0.5,0.42,0.58,0.35,0.65,0.3,0.7,0.25,0.75,0.47,0.53].map(f => Math.floor(height*f));
+  for (const y of ys){ const runs = eanRowRuns(gray, width, y); const c = eanDecodeRuns(runs) || eanDecodeRuns(runs.slice().reverse()); if (c) votes.set(c, (votes.get(c)||0)+1); }
+  let best = null; for (const [c,n] of votes) if (!best || n > best.n) best = { c, n };
+  return best && best.n >= 2 ? best.c : null;
+}
+function eanDecodeCanvas(video, canvas){
+  const vw = video.videoWidth, vh = video.videoHeight; if (!vw || !vh) return null;
+  const W = Math.min(800, vw), H = Math.round(vh * W / vw); canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d', { willReadFrequently:true }); ctx.drawImage(video, 0, 0, W, H);
+  // nur den mittleren Streifen (60 % Höhe) auswerten
+  const y0 = Math.round(H*0.2), h = Math.round(H*0.6); const img = ctx.getImageData(0, y0, W, h).data; const gray = new Uint8ClampedArray(W*h);
+  for (let i=0, j=0; i<img.length; i+=4, j++) gray[j] = (img[i]*77 + img[i+1]*151 + img[i+2]*28) >> 8;
+  return eanDecodeGray(gray, W, h);
+}
+
 /* ---------- Ernährung: Screens ---------- */
 async function renderEssen(rest){
   const s = await getSettings(); const todayKey = dayKeyFor(now(), s.dayStartHour);
@@ -1503,13 +1606,20 @@ async function foodSearchSheet(s, opts){
       try { const f = await offProduct(ean); if (!f){ listEl.innerHTML = `<div class="hint warn">Barcode ${esc(ean)} nicht in Open Food Facts. <button class="btn sm" id="fsNewScan">Selbst anlegen</button></div>`; listEl.querySelector('#fsNewScan').onclick = async () => { const nf = await foodEditor(null, s, '', ean); if (nf) done({ kind:'food', food:nf }); }; return; } listEl.innerHTML = itemBtn(f.name, `${f.brand?f.brand+' · ':''}${fmtNum(f.per100.kcal)} kcal/100 g`, `data-food="${f.id}"`); bindFood(listEl, [f]); }
       catch(e){ listEl.innerHTML = `<div class="hint warn">Abfrage nicht möglich (${esc(e.message||'offline')}).</div>`; } };
     const drawScan = async () => {
-      const hasBD = 'BarcodeDetector' in window; const secure = window.isSecureContext;
-      body.innerHTML = `${hasBD && secure ? '<video id="fsVideo" playsinline muted style="width:100%;border-radius:12px;background:#000;max-height:260px"></video><div class="muted tiny mt">Barcode vor die Kamera halten.</div>' : `<div class="hint">${!secure?'Kamera nur in der gehosteten App (https).':'Dieser Browser hat keinen Barcode-Scanner.'} Barcode unten eintippen.</div>`}
+      const hasBD = 'BarcodeDetector' in window; const secure = window.isSecureContext; const hasCam = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+      const canCam = secure && hasCam;
+      body.innerHTML = `${canCam ? '<div style="position:relative"><video id="fsVideo" playsinline muted style="width:100%;border-radius:12px;background:#000;max-height:280px;object-fit:cover"></video><div style="position:absolute;left:8%;right:8%;top:50%;height:2px;background:rgba(239,68,68,.8)"></div></div><div class="muted tiny mt" id="fsScanHint">Strichcode waagerecht in die Mitte halten, ruhig, gutes Licht. '+(hasBD?'':'(eigener Decoder, EAN-13/EAN-8)')+'</div>' : `<div class="hint">${!secure?'Kamera nur in der installierten App (https).':'Keine Kamera verfügbar.'} Barcode unten eintippen.</div>`}
         <div class="row mt"><input type="text" id="fsEan" class="grow" inputmode="numeric" placeholder="EAN eintippen" autocomplete="off"><button class="btn primary" id="fsEanGo">Suchen</button></div><div id="fsSList" class="mt"></div>`;
       body.querySelector('#fsEanGo').onclick = () => { const v = body.querySelector('#fsEan').value.replace(/\D/g,''); if (v.length>=8) lookupEan(v); };
-      if (hasBD && secure){ try { const det = new BarcodeDetector({ formats:['ean_13','ean_8','upc_a','upc_e','code_128'] }); scanStream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'environment' } }); const v = body.querySelector('#fsVideo'); v.srcObject = scanStream; await v.play();
-        scanTimer = setInterval(async () => { try { const codes = await det.detect(v); if (codes.length){ const ean = codes[0].rawValue; stopScan(); body.querySelector('#fsEan').value = ean; lookupEan(ean); } } catch(e){} }, 400); }
-        catch(e){ body.querySelector('#fsSList').innerHTML = `<div class="hint warn">Kamera nicht verfügbar: ${esc(e.message||e)}</div>`; } }
+      if (!canCam) return;
+      try { scanStream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:{ ideal:'environment' }, width:{ ideal:1280 }, height:{ ideal:720 } } }); const v = body.querySelector('#fsVideo'); v.srcObject = scanStream; await v.play();
+        const track = scanStream.getVideoTracks()[0]; try { const caps = track.getCapabilities ? track.getCapabilities() : {}; if (caps.focusMode && caps.focusMode.includes('continuous')) await track.applyConstraints({ advanced:[{ focusMode:'continuous' }] }); } catch(e){}
+        const onCode = (ean) => { stopScan(); body.querySelector('#fsEan').value = ean; lookupEan(ean); };
+        if (hasBD){ const det = new BarcodeDetector({ formats:['ean_13','ean_8','upc_a','upc_e'] }); let lastHit = null;
+          scanTimer = setInterval(async () => { try { const codes = await det.detect(v); if (codes.length){ const ean = codes[0].rawValue; if (ean===lastHit) onCode(ean); lastHit = ean; } } catch(e){} }, 300); }
+        else { const canvas = document.createElement('canvas'); let lastHit = null, hits = 0;
+          scanTimer = setInterval(() => { try { const c = eanDecodeCanvas(v, canvas); if (c){ if (c===lastHit) hits++; else { lastHit = c; hits = 1; } if (hits >= 2) onCode(c); } } catch(e){} }, 250); } }
+      catch(e){ body.querySelector('#fsSList').innerHTML = `<div class="hint warn">Kamera nicht verfügbar: ${esc(e.message||e)}. Kamera-Erlaubnis in den Website-Einstellungen von Chrome prüfen.</div>`; }
     };
     const drawQuick = () => {
       body.innerHTML = `<form id="fsQuick"><label class="f"><span>Bezeichnung (optional)</span><input name="name" type="text" placeholder="z. B. Restaurant"></label><div class="row"><label class="f grow"><span>kcal</span><input name="kcal" type="text" inputmode="decimal" required></label><label class="f grow"><span>Eiweiß g</span><input name="protein" type="text" inputmode="decimal"></label></div><div class="row"><label class="f grow"><span>KH g</span><input name="carbs" type="text" inputmode="decimal"></label><label class="f grow"><span>Fett g</span><input name="fat" type="text" inputmode="decimal"></label></div><button class="btn primary block">Hinzufügen</button></form>`;
