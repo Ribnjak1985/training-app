@@ -118,7 +118,7 @@ th{color:var(--muted);font-weight:600;font-size:.78rem}
    berechnen, nie hart löschen, jede Eingabe sofort schreiben.
    ========================================================= */
 
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.2.1';
 const DB_NAME = 'rb-training';
 const SCHEMA_VERSION = 1;
 const USER_STORES = ['settings','exercises','templates','workouts','sets','bodyweight'];
@@ -278,12 +278,12 @@ const SEED_EXERCISES = [
   ['ex:rueckenstrecker','Rückenstrecker / Hyperextension','lower','bodyweight','bodyweight_plus',['unterer Rücken','Gesäß']],
 ];
 // Startplan: 3 Tage Ganzkörper. Wird genau einmal in Plan-Tage gefüllt, die noch unverändert leer sind (SEED_PLAN_VERSION).
-const SEED_PLAN_VERSION = 1;
+const SEED_PLAN_VERSION = 2;
 const SEED_PLAN = {
   // [exerciseId, Sätze, Wdh von, Wdh bis, Pause s, Notiz]
   'tpl:A': { name:'Tag A', items:[
-    ['ex:kniebeuge', 3, 6, 10, 180, 'tief, volle Bewegung'],
-    ['ex:bankdruecken-lh', 3, 6, 10, 180, 'Stange bis zur Brust'],
+    ['ex:hackenschmidt', 3, 8, 12, 150, 'tief, volle Bewegung'],
+    ['ex:bankdruecken-kh', 3, 8, 12, 150, 'tief ablassen, Dehnung spüren'],
     ['ex:rudern-kabel', 3, 8, 12, 120, 'Brust gestützt bzw. aufrecht, voll strecken'],
     ['ex:beinbeuger', 3, 10, 15, 90, 'sitzend bevorzugen (mehr Dehnung)'],
     ['ex:seitheben', 3, 12, 15, 75, ''],
@@ -294,7 +294,7 @@ const SEED_PLAN = {
     ['ex:beinpresse', 3, 8, 12, 150, 'tief, Fersen fest'],
     ['ex:schraegbank-kh', 3, 8, 12, 150, 'ca. 30 Grad, tief ablassen'],
     ['ex:latzug', 3, 8, 12, 120, 'oben voll strecken'],
-    ['ex:rdl', 3, 8, 12, 150, 'Rücken gerade, Dehnung spüren'],
+    ['ex:beinbeuger', 3, 10, 15, 90, 'sitzend bevorzugen (mehr Dehnung)'],
     ['ex:facepull', 3, 12, 15, 60, ''],
     ['ex:bizeps-kh', 2, 10, 15, 90, 'auf Schrägbank, Arme hängen lassen'],
     ['ex:crunch-kabel', 2, 10, 15, 60, ''],
@@ -310,6 +310,12 @@ const SEED_PLAN = {
     ['ex:wadenheben-sitzend', 2, 12, 15, 60, ''],
   ]},
 };
+const SEED_PLAN_OLD = { 1: {
+  'tpl:A': [['ex:kniebeuge',3,6,10,180,'tief, volle Bewegung'],['ex:bankdruecken-lh',3,6,10,180,'Stange bis zur Brust'],['ex:rudern-kabel',3,8,12,120,'Brust gestützt bzw. aufrecht, voll strecken'],['ex:beinbeuger',3,10,15,90,'sitzend bevorzugen (mehr Dehnung)'],['ex:seitheben',3,12,15,75,''],['ex:trizeps-ueberkopf',2,10,15,90,'tief hinter den Kopf'],['ex:wadenheben',2,10,15,90,'unten kurz in der Dehnung halten']],
+  'tpl:B': [['ex:beinpresse',3,8,12,150,'tief, Fersen fest'],['ex:schraegbank-kh',3,8,12,150,'ca. 30 Grad, tief ablassen'],['ex:latzug',3,8,12,120,'oben voll strecken'],['ex:rdl',3,8,12,150,'Rücken gerade, Dehnung spüren'],['ex:facepull',3,12,15,60,''],['ex:bizeps-kh',2,10,15,90,'auf Schrägbank, Arme hängen lassen'],['ex:crunch-kabel',2,10,15,60,'']],
+  'tpl:C': [['ex:bulgarian',3,8,12,120,'Wdh pro Seite'],['ex:fliegende',3,10,15,90,'weite Dehnung, nicht schwer'],['ex:rudern-kh',3,8,12,90,'Wdh pro Seite'],['ex:hipthrust',3,8,12,120,''],['ex:schulterdruecken-kh',3,8,12,120,''],['ex:hammercurls',2,10,15,75,''],['ex:trizeps-kabel',2,10,15,75,''],['ex:wadenheben-sitzend',2,12,15,60,'']],
+}};
+const seedItems = (tid, defs) => defs.map((it, i) => ({ itemId: tid+':'+(i+1), exerciseId: it[0], sets: it[1], repMin: it[2], repMax: it[3], restSec: it[4], note: it[5]||'' }));
 const DEFAULT_SETTINGS = { key:'app', dayStartHour:3, incrementUpperKg:2.5, incrementLowerKg:5, dumbbellIncrementPerHandKg:2, rirTargetMin:1, rirTargetMax:3, rotation:['tpl:A','tpl:B','tpl:C'] };
 
 async function ensureSeed(){
@@ -362,8 +368,13 @@ async function ensureSeed(){
   if ((LOCAL.seedPlanVersion||0) < SEED_PLAN_VERSION){
     const cur = await dbAll('templates'); const fill = [];
     for (const [tid, def] of Object.entries(SEED_PLAN)){
-      const tp = cur.find(t => t.id===tid); if (!tp || tp.updatedAt || (tp.items||[]).length || tp.deletedAt) continue;
-      tp.name = def.name; tp.items = def.items.map((it, i) => ({ itemId: tid+':'+(i+1), exerciseId: it[0], sets: it[1], repMin: it[2], repMax: it[3], restSec: it[4], note: it[5]||'' }));
+      const tp = cur.find(t => t.id===tid); if (!tp || tp.deletedAt) continue;
+      const untouched = !tp.updatedAt && !(tp.items||[]).length;
+      // Alte Seed-Füllung, die der Nutzer nicht verändert hat, wird ersetzt (Vergleich mit der damaligen Fassung)
+      const oldV = LOCAL.seedPlanVersion||0; const oldDef = SEED_PLAN_OLD[oldV] && SEED_PLAN_OLD[oldV][tid];
+      const stillOld = oldDef && JSON.stringify(tp.items) === JSON.stringify(seedItems(tid, oldDef)) && tp.name === def.name;
+      if (!untouched && !stillOld) continue;
+      tp.name = def.name; tp.items = seedItems(tid, def.items);
       fill.push(tp);
     }
     if (fill.length) await saveMany('templates', fill);

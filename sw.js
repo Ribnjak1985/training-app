@@ -1,6 +1,6 @@
 /* Service Worker: Cache-first für die App-Dateien. Cache-Name trägt die App-Version,
    damit eine neue Fassung einen neuen Cache bekommt und alte Caches gelöscht werden. */
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const CACHE = 'rb-training-' + VERSION;
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', (e) => {
