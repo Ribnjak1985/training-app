@@ -118,7 +118,7 @@ th{color:var(--muted);font-weight:600;font-size:.78rem}
    berechnen, nie hart löschen, jede Eingabe sofort schreiben.
    ========================================================= */
 
-const APP_VERSION = '0.1.3';
+const APP_VERSION = '0.2.0';
 const DB_NAME = 'rb-training';
 const SCHEMA_VERSION = 1;
 const USER_STORES = ['settings','exercises','templates','workouts','sets','bodyweight'];
@@ -277,6 +277,39 @@ const SEED_EXERCISES = [
   ['ex:beinheben','Beinheben hängend','upper','bodyweight','bodyweight_plus',['Bauch','Hüftbeuger']],
   ['ex:rueckenstrecker','Rückenstrecker / Hyperextension','lower','bodyweight','bodyweight_plus',['unterer Rücken','Gesäß']],
 ];
+// Startplan: 3 Tage Ganzkörper. Wird genau einmal in Plan-Tage gefüllt, die noch unverändert leer sind (SEED_PLAN_VERSION).
+const SEED_PLAN_VERSION = 1;
+const SEED_PLAN = {
+  // [exerciseId, Sätze, Wdh von, Wdh bis, Pause s, Notiz]
+  'tpl:A': { name:'Tag A', items:[
+    ['ex:kniebeuge', 3, 6, 10, 180, 'tief, volle Bewegung'],
+    ['ex:bankdruecken-lh', 3, 6, 10, 180, 'Stange bis zur Brust'],
+    ['ex:rudern-kabel', 3, 8, 12, 120, 'Brust gestützt bzw. aufrecht, voll strecken'],
+    ['ex:beinbeuger', 3, 10, 15, 90, 'sitzend bevorzugen (mehr Dehnung)'],
+    ['ex:seitheben', 3, 12, 15, 75, ''],
+    ['ex:trizeps-ueberkopf', 2, 10, 15, 90, 'tief hinter den Kopf'],
+    ['ex:wadenheben', 2, 10, 15, 90, 'unten kurz in der Dehnung halten'],
+  ]},
+  'tpl:B': { name:'Tag B', items:[
+    ['ex:beinpresse', 3, 8, 12, 150, 'tief, Fersen fest'],
+    ['ex:schraegbank-kh', 3, 8, 12, 150, 'ca. 30 Grad, tief ablassen'],
+    ['ex:latzug', 3, 8, 12, 120, 'oben voll strecken'],
+    ['ex:rdl', 3, 8, 12, 150, 'Rücken gerade, Dehnung spüren'],
+    ['ex:facepull', 3, 12, 15, 60, ''],
+    ['ex:bizeps-kh', 2, 10, 15, 90, 'auf Schrägbank, Arme hängen lassen'],
+    ['ex:crunch-kabel', 2, 10, 15, 60, ''],
+  ]},
+  'tpl:C': { name:'Tag C', items:[
+    ['ex:bulgarian', 3, 8, 12, 120, 'Wdh pro Seite'],
+    ['ex:fliegende', 3, 10, 15, 90, 'weite Dehnung, nicht schwer'],
+    ['ex:rudern-kh', 3, 8, 12, 90, 'Wdh pro Seite'],
+    ['ex:hipthrust', 3, 8, 12, 120, ''],
+    ['ex:schulterdruecken-kh', 3, 8, 12, 120, ''],
+    ['ex:hammercurls', 2, 10, 15, 75, ''],
+    ['ex:trizeps-kabel', 2, 10, 15, 75, ''],
+    ['ex:wadenheben-sitzend', 2, 12, 15, 60, ''],
+  ]},
+};
 const DEFAULT_SETTINGS = { key:'app', dayStartHour:3, incrementUpperKg:2.5, incrementLowerKg:5, dumbbellIncrementPerHandKg:2, rirTargetMin:1, rirTargetMax:3, rotation:['tpl:A','tpl:B','tpl:C'] };
 
 async function ensureSeed(){
@@ -324,6 +357,17 @@ async function ensureSeed(){
       if (unchanged && cur.updatedAt) await dbPutRaw('settings', seedStamp(cur));
       else if (!unchanged && !cur.updatedAt) await dbPutRaw('settings', userStamp(cur)); }
     await setLocal('seedFix012', true);
+  }
+  // Startplan einmalig füllen: nur Plan-Tage, die noch Seed-Stempel tragen (nie vom Nutzer angefasst) und leer sind
+  if ((LOCAL.seedPlanVersion||0) < SEED_PLAN_VERSION){
+    const cur = await dbAll('templates'); const fill = [];
+    for (const [tid, def] of Object.entries(SEED_PLAN)){
+      const tp = cur.find(t => t.id===tid); if (!tp || tp.updatedAt || (tp.items||[]).length || tp.deletedAt) continue;
+      tp.name = def.name; tp.items = def.items.map((it, i) => ({ itemId: tid+':'+(i+1), exerciseId: it[0], sets: it[1], repMin: it[2], repMax: it[3], restSec: it[4], note: it[5]||'' }));
+      fill.push(tp);
+    }
+    if (fill.length) await saveMany('templates', fill);
+    await setLocal('seedPlanVersion', SEED_PLAN_VERSION);
   }
 }
 
@@ -641,7 +685,7 @@ async function buildPrescriptions(template, s, exMap, todayKey){
     out.push({ slotId:item.itemId, exerciseId:ex.id, exerciseNameSnapshot:ex.name, substitutedForExerciseId:null,
       status: resting ? 'skipped' : 'open', skipReason: resting ? 'geschont bis '+fmtDate(ex.restUntil) : null,
       prescription:{ weightKg:p.weightKg, sets:p.sets, repMin:p.repMin, repMax:p.repMax, restSec:item.restSec||120, reason:p.reason, hints:p.hints },
-      lastReps: lastSets.map(x=>x.reps), lastRirs: lastSets.map(x=>x.rir), note:'' });
+      lastReps: lastSets.map(x=>x.reps), lastRirs: lastSets.map(x=>x.rir), note: item.note||'' });
   }
   return out;
 }
@@ -702,7 +746,7 @@ async function renderEinheit(arg){
         ${e.status==='skipped' ? `<div class="muted small">übersprungen${e.skipReason?': '+esc(e.skipReason):''}</div>` :
         `<div class="presc">${p.weightKg!==null?`<b>${fmtNum(p.weightKg)} ${unit}</b> · `:''}${p.sets}×${p.repMin}–${p.repMax} <span class="muted">· ${REASON_LABEL[p.reason]||p.reason}</span></div>`}
         ${(p.hints||[]).map(h=>`<div class="small muted">${esc(h)}</div>`).join('')}
-        ${ex.note?`<div class="exnote">✎ ${esc(ex.note)}</div>`:''}
+        ${(e.note||ex.note)?`<div class="exnote">✎ ${esc([e.note, ex.note].filter(Boolean).join(' · '))}</div>`:''}
       </div><button class="btn sm ghost" data-menu="${e.slotId}">⋯</button></div>`;
     if (e.status!=='skipped'){
       slotSets.forEach((st, si) => {
