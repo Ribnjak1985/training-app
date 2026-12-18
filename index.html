@@ -13,13 +13,14 @@
 <style>
 :root{
   --bg:#f5f6f8;--card:#ffffff;--text:#111827;--muted:#6b7280;--line:#e5e7eb;
-  --accent:#2563eb;--accent-text:#ffffff;--ok:#16a34a;--warn:#d97706;--bad:#dc2626;
+  --accent:#2563eb;--accent-line:#2563eb;--accent-text:#ffffff;--ok:#16a34a;--warn:#d97706;--bad:#dc2626;
   --chip:#eef2ff;--chip-on:#2563eb;--ghost:#f3f4f6;--prefill:#9ca3af;
   --radius:14px;--tab-h:64px;
 }
 @media (prefers-color-scheme:dark){
-  :root{--bg:#0b1220;--card:#131c2e;--text:#e5e7eb;--muted:#94a3b8;--line:#243047;
-    --accent:#3b82f6;--chip:#1e2a44;--ghost:#1a2438;--prefill:#64748b;}
+  :root{--bg:#0b1220;--card:#131c2e;--text:#e5e7eb;--muted:#9fb0c6;--line:#243047;
+    --accent:#2563eb;--accent-line:#60a5fa;--chip:#1e2a44;--ghost:#1a2438;--prefill:#8b97ab;--bad:#f87171;--warn:#fbbf24;}
+  a{color:var(--accent-line)}
 }
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--text);
@@ -109,7 +110,7 @@ th{color:var(--muted);font-weight:600;font-size:.78rem}
 <nav class="tabbar" id="tabbar">
   <a href="#heute" data-r="heute"><span class="ico">⌂</span>Heute</a>
   <a href="#einheit" data-r="einheit"><span class="ico">▶</span>Einheit</a>
-  <a href="#essen" data-r="essen"><span class="ico">◐</span>Essen</a>
+  <a href="#essen" data-r="essen"><span class="ico">🍽</span>Essen</a>
   <a href="#verlauf" data-r="verlauf"><span class="ico">≡</span>Verlauf</a>
   <a href="#plan" data-r="plan"><span class="ico">⚙</span>Plan</a>
 </nav>
@@ -123,7 +124,7 @@ th{color:var(--muted);font-weight:600;font-size:.78rem}
    berechnen, nie hart löschen, jede Eingabe sofort schreiben.
    ========================================================= */
 
-const APP_VERSION = '0.3.2';
+const APP_VERSION = '0.4.1';
 const DB_NAME = 'rb-training';
 const SCHEMA_VERSION = 2;
 const USER_STORES = ['settings','exercises','templates','workouts','sets','bodyweight','foods','recipes','diary','meals'];
@@ -329,7 +330,8 @@ const SEED_PLAN_OLD = { 1: {
 }};
 const seedItems = (tid, defs) => defs.map((it, i) => ({ itemId: tid+':'+(i+1), exerciseId: it[0], sets: it[1], repMin: it[2], repMax: it[3], restSec: it[4], note: it[5]||'' }));
 const DEFAULT_SETTINGS = { key:'app', dayStartHour:3, incrementUpperKg:2.5, incrementLowerKg:5, dumbbellIncrementPerHandKg:2, rirTargetMin:1, rirTargetMax:3, rotation:['tpl:A','tpl:B','tpl:C'],
-  nutrition:{ goal:'lose', ratePct:0.5, proteinPerKg:2, fatPct:0.25, sex:'m', heightCm:null, birthYear:null, activity:1.4, tdeeOverride:null, mealNames:{ fruehstueck:'Frühstück', mittag:'Mittag', abend:'Abend', snacks:'Snacks' } } };
+  nutrition:{ goal:'lose', ratePct:0.5, proteinPerKg:2, fatPct:0.25, sex:'m', heightCm:null, birthYear:null, activity:1.4, tdeeOverride:null, mealNames:{ fruehstueck:'Frühstück', mittag:'Mittag', abend:'Abend', snacks:'Snacks' }, waterEnabled:true, waterGoalMl:2500 },
+  deloadUntil:null, lastDeloadEnd:null, volumeTargetMin:8, volumeTargetMax:12 };
 
 async function ensureSeed(){
   const meta = await dbGet('meta','schemaVersion');
@@ -467,6 +469,18 @@ function countedSets(session){
     minRir: counted.some(s=>s.rir!==null&&s.rir!==undefined) ? Math.min(...counted.filter(s=>s.rir!==null&&s.rir!==undefined).map(s=>s.rir)) : null,
     firstRir: counted.length ? counted[0].rir : null, repMax: p.repMax || null, repMin: p.repMin || null };
 }
+// Deload-Einheiten zählen nicht als Basis für Vorgaben, Plateau oder Rückgang; der zeitliche Abstand bleibt aber erhalten
+function isDeloadSession(h){ return !!(h.prescription && h.prescription.reason==='deload'); }
+function histWithoutDeload(histAll){ const h = histAll.filter(x => !isDeloadSession(x)); h.lastDayKey = histAll.length ? histAll[histAll.length-1].dayKey : null; return h; }
+function applyDeload(p, ex, s, hasHistory){
+  if (!hasHistory) return p;
+  const inc = incrementFor(ex, s); const bwOnly = isBodyweightOnly(ex, p.weightKg); const isPause = p.reason==='pause10' || p.reason==='pause20';
+  if (!bwOnly && p.weightKg && !isPause){ p.weightKg = ex.loadMode==='assisted' ? roundUpToInc(p.weightKg*1.1, inc) : Math.min(p.weightKg, roundDownToInc(p.weightKg*0.9, inc, ex)); }
+  p.sets = Math.min(p.sets, Math.max(2, p.sets-1)); p.reason = 'deload';
+  const h = `Deload bis ${fmtDate(s.deloadUntil)}: ${isPause||bwOnly?'':'−10 % vom Stand vor dem Deload, '}ein Satz weniger, 2–3 Wiederholungen Reserve. Danach gilt wieder der Stand vor dem Deload.`;
+  p.hints = isPause ? [...p.hints, h] : [h];
+  return p;
+}
 /**
  * prescriptionFor: berechnet die Vorgabe für die nächste Einheit einer Übung.
  * item: {sets, repMin, repMax} (aktueller Plan), ex: Übung, s: settings,
@@ -489,7 +503,7 @@ function prescriptionFor(item, ex, s, hist, todayKey, lastAnyWorkoutDay, bw){
   // Pause: relativ zum üblichen Abstand dieser Übung, mindestens 14 Tage; zusätzlich App-Ebene
   const gaps = []; for (let i=Math.max(1,hist.length-5); i<hist.length; i++) gaps.push(daysBetween(hist[i-1].dayKey, hist[i].dayKey));
   const med = median(gaps);
-  const daysSince = daysBetween(last.dayKey, todayKey);
+  const daysSince = daysBetween(hist.lastDayKey || last.dayKey, todayKey);
   const appPause = lastAnyWorkoutDay ? daysBetween(lastAnyWorkoutDay, todayKey) > 14 : false;
   const threshold = Math.max(14, med ? 2*med : 14);
   const exPause = daysSince >= threshold;
@@ -557,7 +571,7 @@ function prescriptionFor(item, ex, s, hist, todayKey, lastAnyWorkoutDay, bw){
   else if (lc.minRir !== null && lc.minRir > s.rirTargetMax) hints.push(`RIR ${lc.minRir}: eher zu leicht, Arbeitssätze bei RIR ${s.rirTargetMin}–${s.rirTargetMax} halten.`);
   return base;
 }
-const REASON_LABEL = { import:'importiert', first:'erste Einheit', increase:'Steigerung', hold:'halten', regress10:'−10 % nach Rückgang', pause10:'−10 % nach Pause', pause20:'−20 % nach Pause', ramp:'Wiederaufbau', bw_progress:'schwerere Variante' };
+const REASON_LABEL = { deload:'Deload-Woche', import:'importiert', first:'erste Einheit', increase:'Steigerung', hold:'halten', regress10:'−10 % nach Rückgang', pause10:'−10 % nach Pause', pause20:'−20 % nach Pause', ramp:'Wiederaufbau', bw_progress:'schwerere Variante' };
 
 function e1rm(set){ if (!set.weightKg || !set.reps || set.reps>12) return null; const r = set.reps + (set.rir!==null&&set.rir!==undefined ? set.rir : 0); return set.weightKg*(1+r/30); }
 
@@ -626,6 +640,17 @@ async function nextTemplate(s, templates, doneWorkouts){
   if (lastDone){ const i = order.indexOf(lastDone.templateId); idx = i>=0 ? (i+1)%order.length : 0; }
   return templates.find(t => t.id===order[idx]) || null;
 }
+async function deloadStatus(s, templates, todayKey){
+  if (s.deloadUntil && s.deloadUntil >= todayKey) return { active:true };
+  if (s.deloadUntil && s.deloadUntil < todayKey){ s.lastDeloadEnd = s.deloadUntil; s.deloadUntil = null; await save('settings', s); }
+  if (s.lastDeloadEnd && daysBetween(s.lastDeloadEnd, todayKey) < 28) return { active:false, recommend:false, cooldown:true };
+  const rot = (s.rotation||[]).filter(id => templates.some(t=>t.id===id)); const order = rot.length ? rot : templates.map(t=>t.id); const exIds = [...new Set(templates.filter(t => order.includes(t.id)).flatMap(t => t.items.map(i=>i.exerciseId)))];
+  if (!exIds.length) return { active:false, recommend:false };
+  const [workouts, bws, exMap] = await Promise.all([getWorkouts(), getBodyweights(), getExerciseMap()]); const byId = new Map(workouts.map(w=>[w.id,w])); const bwMap = bwMapFrom(bws);
+  let evaluated = 0, stalled = 0;
+  for (const id of exIds){ const ex = exMap.get(id); if (!ex) continue; const ser = await exerciseStatsSeries(id, ex, byId, bwMap); if (ser.length < 4) continue; evaluated++; if (stagnationOf(ser).stalled) stalled++; }
+  return { active:false, evaluated, stalled, recommend: evaluated >= 3 && stalled*2 >= evaluated };
+}
 async function renderHeute(){
   const s = await getSettings(); const todayKey = dayKeyFor(now(), s.dayStartHour);
   const [templates, done, inProgAll, bws] = await Promise.all([getTemplates(), getDoneWorkouts(), getAllInProgress(), getBodyweights()]);
@@ -641,6 +666,15 @@ async function renderHeute(){
   const inProgHours = inProg ? (now()-inProg.startedAt)/3600000 : 0;
 
   let html = `<h1>Heute <span class="muted small">${weekdayName(todayKey)}, ${fmtDate(todayKey)}</span></h1>`;
+  // Hinweis-Banner
+  const banners = [];
+  if (!todayBw && bws.length) banners.push({ t:'Heute noch nicht gewogen.', a:'#heute', l:'Eintragen', scroll:'bwIn' });
+  { const yKey = addDays(todayKey,-1); const recent = (await getDiaryAll()).filter(e => e.kind!=='water'); const used = recent.some(e => e.dayKey < yKey && e.dayKey >= addDays(todayKey,-14)); const yEmpty = !recent.some(e => e.dayKey===yKey);
+    if (used && yEmpty) banners.push({ t:'Tagebuch von gestern ist leer. Ein fehlender Tag zählt nicht als null, verzerrt aber das adaptive Ziel.', a:'#essen/'+yKey, l:'Nachtragen' }); }
+  const deload = await deloadStatus(s, templates, todayKey);
+  if (deload.active) banners.push({ t:`Deload-Woche bis ${fmtDate(s.deloadUntil)}: Vorgaben −10 %, ein Satz weniger.`, a:null, l:'Beenden', id:'deloadStop' });
+  else if (deload.recommend) banners.push({ t:`Deload empfohlen: ${deload.stalled} von ${deload.evaluated} Übungen ohne Bestwert seit mindestens 3 Einheiten.`, a:null, l:'Deload starten (7 Tage)', id:'deloadStart' });
+  if (banners.length) html += `<div class="card" style="padding:10px 14px">${banners.map(b => `<div class="row" style="justify-content:space-between;gap:10px;padding:4px 0"><span class="small">${esc(b.t)}</span>${b.id?`<button class="btn sm" id="${b.id}">${esc(b.l)}</button>`:`<a class="btn sm" href="${b.a}" ${b.scroll?'data-focus="'+b.scroll+'"':''}>${esc(b.l)}</a>`}</div>`).join('')}</div>`;
   if (inProg){
     for (const ip of inProgAll){ const hrs = (now()-ip.startedAt)/3600000;
       html += `<div class="card"><div class="muted small">Laufende Einheit${hrs>6?' <span class="badge warn">seit '+fmtNum(hrs,0)+' h offen</span>':''}${inProgAll.length>1?' <span class="badge">'+(inProgAll.length)+' offen</span>':''}</div>
@@ -665,7 +699,7 @@ async function renderHeute(){
     ${bw.slopePerWeekPct!==null && Math.abs(bw.slopePerWeekPct)>1 ? '<div class="hint warn">Mehr als 1 % pro Woche kostet in der Regel Kraft und Muskulatur. Tempo prüfen.</div>':''}
     ${bw.falling && bw.slopePerWeekPct!==null && Math.abs(bw.slopePerWeekPct)<=1 ? '<div class="hint">Wochenschnitt fällt. Kraft halten ist dabei ein Erfolg.</div>':''}
   </div>`;
-  { const es = await getDiaryDay(todayKey); const tot = dayTotals(es); const st = await nutritionStats(s, todayKey); const tg = targetsFor(s, st);
+  { const es = (await getDiaryDay(todayKey)).filter(e => e.kind!=='water'); const tot = dayTotals(es); const st = await nutritionStats(s, todayKey); const tg = targetsFor(s, st);
     html += `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Essen heute</h2><a class="small" href="#essen">Öffnen ›</a></div>
       <div class="row mt" style="justify-content:space-between"><div><b style="font-size:1.2rem">${fmtNum(Math.round(tot.kcal||0))}</b>${tg?` <span class="muted small">/ ${fmtNum(tg.kcal)} kcal</span>`:' <span class="muted small">kcal</span>'}</div><div class="small muted">E ${fmtNum(Math.round(tot.protein||0))}${tg?'/'+fmtNum(tg.protein):''} g</div><div class="small muted">${es.length} Einträge</div></div>
       ${tg?`<div style="height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:6px"><div style="width:${Math.min(100,(tot.kcal||0)/tg.kcal*100)}%;height:100%;background:var(--accent)"></div></div>`:'<div class="muted tiny mt">Ziel unter Essen → Ziel einrichten.</div>'}</div>`; }
@@ -682,6 +716,9 @@ async function renderHeute(){
   app.innerHTML = html;
 
   const startNext = $('#startNext'); if (startNext) startNext.onclick = () => startWorkout(next.id);
+  app.querySelectorAll('[data-focus]').forEach(a => a.onclick = (e) => { e.preventDefault(); const el = document.getElementById(a.dataset.focus); if (el){ el.scrollIntoView({behavior:'smooth', block:'center'}); el.focus(); } });
+  const ds = $('#deloadStart'); if (ds) ds.onclick = async () => { s.deloadUntil = addDays(todayKey, 6); await save('settings', s); toast('Deload-Woche gestartet.'); render(); };
+  const de = $('#deloadStop'); if (de) de.onclick = async () => { if (!confirm('Deload beenden? Die Vorgaben gelten ab der nächsten neuen Einheit wieder normal.')) return; s.lastDeloadEnd = todayKey; s.deloadUntil = null; await save('settings', s); render(); };
   app.querySelectorAll('[data-resume]').forEach(b => b.onclick = async () => { await setLocal('activeWorkoutId', b.dataset.resume); go('#einheit'); });
   app.querySelectorAll('[data-discardw]').forEach(b => b.onclick = async () => { const ip = inProgAll.find(x=>x.id===b.dataset.discardw); if (!ip || !confirm(`Einheit ${ip.templateNameSnapshot} vom ${fmtDate(ip.dayKey)} verwerfen? Alle Sätze werden gelöscht.`)) return;
     const t = now(); const fs = await getSetsForWorkout(ip.id); fs.forEach(x => x.deletedAt = t); ip.deletedAt = t; await saveAcross({ sets: fs, workouts: [ip] }); render(); });
@@ -708,9 +745,11 @@ async function buildPrescriptions(template, s, exMap, todayKey){
   const out = [];
   for (const item of template.items){
     const ex = exMap.get(item.exerciseId); if (!ex) continue;
-    const hist = await exerciseHistory(ex.id, byId);
+    const histAll = await exerciseHistory(ex.id, byId);
+    const hist = histWithoutDeload(histAll);
     const p = prescriptionFor(item, ex, s, hist, todayKey, lastAny, bw);
-    const lastSets = hist.length ? hist[hist.length-1].workSets : [];
+    if (s.deloadUntil && s.deloadUntil >= todayKey) applyDeload(p, ex, s, hist.length>0);
+    const lastSets = histAll.length ? histAll[histAll.length-1].workSets : [];
     const resting = ex.restUntil && ex.restUntil > todayKey;
     out.push({ slotId:item.itemId, exerciseId:ex.id, exerciseNameSnapshot:ex.name, substitutedForExerciseId:null,
       status: resting ? 'skipped' : 'open', skipReason: resting ? 'geschont bis '+fmtDate(ex.restUntil) : null,
@@ -961,7 +1000,7 @@ async function buildProtocol(w, s, exMap){
   const doneBefore = workouts.filter(x=>x.status==='done' && x.startedAt < w.startedAt);
   const number = doneBefore.length + 1;
   const durationMin = w.endedAt ? Math.round((w.endedAt - w.startedAt)/60000) : null;
-  const lines = []; const events = { increase:0, regress:0, pause:0, plateau:0, rir0:0, eq:0, total:0 };
+  const lines = []; const events = { increase:0, regress:0, pause:0, plateau:0, rir0:0, eq:0, total:0, deload:0 };
   const templates = await getTemplates(); const tpl = templates.find(t=>t.id===w.templateId);
   for (const e of w.exercises){
     const ex = exMap.get(e.exerciseId) || {name:e.exerciseNameSnapshot};
@@ -985,7 +1024,10 @@ async function buildProtocol(w, s, exMap){
     let item = tpl && tpl.items.find(i=>i.itemId===e.slotId);
     if (!item){ for (const t of templates){ const it = t.items.find(i=>i.exerciseId===e.exerciseId); if (it){ item = it; break; } } }
     if (!item) item = { sets:e.prescription.sets, repMin:e.prescription.repMin || (ex.bodyRegion==='lower'?6:8), repMax:e.prescription.repMax || (ex.bodyRegion==='lower'?10:12) };
-    const lastAny = w.dayKey; const next = prescriptionFor(item, ex, s, hist.slice(0, idx+1), w.dayKey, lastAny, bw);
+    const lastAny = w.dayKey; const isDl = e.prescription && e.prescription.reason==='deload';
+    const next = prescriptionFor(item, ex, s, histWithoutDeload(hist.slice(0, idx+1)), w.dayKey, lastAny, bw);
+    if (isDl && s.deloadUntil && s.deloadUntil >= w.dayKey) applyDeload(next, ex, s, true);
+    if (isDl){ vs += ' (Deload)'; events.deload++; }
     if (next.reason==='increase') events.increase++;
     if ((next.hints||[]).some(h=>h.includes('ohne Fortschritt'))) events.plateau++;
     const unit = ex.loadMode==='per_hand' ? ' kg/Hand' : ' kg';
@@ -995,7 +1037,8 @@ async function buildProtocol(w, s, exMap){
   }
   // genau ein Kommentar
   let comment = '';
-  if (events.regress) comment = 'Bei mindestens einer Übung ging es zwei Einheiten zurück: −10 % ist jetzt die Vorgabe, nicht ein Zeichen von Schwäche. Schlaf und Defizit prüfen.';
+  if (events.deload) comment = 'Deload-Einheit: bewusst leichter und kürzer. Die Vorgaben kehren nach der Deload-Woche auf den Stand davor zurück.';
+  else if (events.regress) comment = 'Bei mindestens einer Übung ging es zwei Einheiten zurück: −10 % ist jetzt die Vorgabe, nicht ein Zeichen von Schwäche. Schlaf und Defizit prüfen.';
   else if (events.pause) comment = 'Nach der Pause bewusst leichter: Muskeln kommen schneller zurück als Sehnen. Die ersten Einheiten sind das Verletzungsfenster.';
   else if (events.total && events.eq===events.total) comment = 'Überall "=": keine Progression in dieser Einheit.' + (bw.falling ? ' Bei fallendem Körpergewicht ist Halten trotzdem ein Erfolg.' : '');
   else if (events.plateau) comment = 'Eine Übung steht seit mehreren Einheiten. Erst Ursache prüfen (Schlaf, Stress, Defizit, Reihenfolge), bevor etwas gekürzt wird.';
@@ -1016,12 +1059,13 @@ function svgLineChart(o){
   const w = o.w||360, h = o.h||180, padL = 38, padT = 10, padB = 26; let padR = 10;
   const all = o.series.flatMap(s => s.pts);
   if (!all.length) return `<div class="muted small">keine Daten</div>`;
-  const leftS = o.series.filter(s=>s.axis!=='right'), rightS = o.series.filter(s=>s.axis==='right');
+  const leftS = o.series.filter(s=>s.axis!=='right' && s.pts.length), rightS = o.series.filter(s=>s.axis==='right' && s.pts.length);
   if (rightS.length) padR = 38;
   const xs = all.map(p=>p[0]);
   const xMin = Math.min(...xs), xMax = Math.max(...xs);
   const range = (ser, yMinO, yMaxO) => { const ys = ser.flatMap(s=>s.pts.map(p=>p[1])); if (!ys.length) return [0,1]; let a = yMinO!==undefined ? yMinO : Math.min(...ys), b = yMaxO!==undefined ? yMaxO : Math.max(...ys); if (b-a < 1e-9){ a -= 1; b += 1; } else { const pad = (b-a)*0.08; if (yMinO===undefined) a -= pad; b += pad; } return [a,b]; };
-  const [yMin, yMax] = range(leftS, o.yMin, o.yMax); const [rMin, rMax] = range(rightS, o.rMin, o.rMax);
+  const [yMin, yMax] = range(leftS, o.yMin, o.yMax); let [rMin, rMax] = range(rightS, o.rMin, o.rMax);
+  if (o.rSpanMin && rMax - rMin < o.rSpanMin){ const mid = (rMin+rMax)/2; rMin = mid - o.rSpanMin/2; rMax = mid + o.rSpanMin/2; }
   const X = x => padL + (xMax===xMin ? (w-padL-padR)/2 : (x-xMin)/(xMax-xMin)*(w-padL-padR));
   const Y = y => padT + (1-(y-yMin)/(yMax-yMin))*(h-padT-padB);
   const YR = y => padT + (1-(y-rMin)/(rMax-rMin))*(h-padT-padB);
@@ -1030,10 +1074,10 @@ function svgLineChart(o){
     if (rightS.length){ const rv = rMin + (rMax-rMin)*i/yTicks; g += `<text x="${w-padR+4}" y="${Y(v)+4}" font-size="10" text-anchor="start" fill="var(--muted)">${o.rFmt?o.rFmt(rv):fmtNum(rv,0)}</text>`; } }
   (o.xTicks||[]).forEach((t,i,arr) => { const anchor = i===arr.length-1 && arr.length>1 ? 'end' : (i===0 && arr.length>1 ? 'start' : 'middle'); g += `<text x="${X(t.x)}" y="${h-8}" font-size="10" text-anchor="${anchor}" fill="var(--muted)">${esc(t.label)}</text>`; });
   o.series.forEach(s => { if (!s.pts.length) return; const Yf = s.axis==='right' ? YR : Y; const d = s.pts.map((p,i)=>(i?'L':'M')+X(p[0]).toFixed(1)+' '+Yf(p[1]).toFixed(1)).join(' ');
-    g += `<path d="${d}" fill="none" stroke="${s.color||'var(--accent)'}" stroke-width="${s.width||2}" ${s.dashed?'stroke-dasharray="4 3"':''} stroke-linejoin="round" stroke-linecap="round"/>`;
-    if (s.dots) s.pts.forEach(p => { g += `<circle cx="${X(p[0])}" cy="${Yf(p[1])}" r="${s.dotR||2.5}" fill="${s.color||'var(--accent)'}"/>`; }); });
+    g += `<path d="${d}" fill="none" stroke="${s.color||'var(--accent-line)'}" stroke-width="${s.width||2}" ${s.dashed?'stroke-dasharray="4 3"':''} stroke-linejoin="round" stroke-linecap="round"/>`;
+    if (s.dots) s.pts.forEach(p => { g += `<circle cx="${X(p[0])}" cy="${Yf(p[1])}" r="${s.dotR||2.5}" fill="${s.color||'var(--accent-line)'}"/>`; }); });
   (o.markers||[]).forEach(m => { g += `<circle cx="${X(m.x)}" cy="${Y(m.y)}" r="5" fill="none" stroke="var(--ok)" stroke-width="2"/>${m.label?`<text x="${X(m.x)}" y="${Y(m.y)-8}" font-size="9" text-anchor="middle" fill="var(--ok)">${esc(m.label)}</text>`:''}`; });
-  const legend = o.series.filter(s=>s.label).map(s=>`<span class="tiny" style="color:${s.color||'var(--accent)'}">■ ${esc(s.label)}</span>`).join(' ');
+  const legend = o.series.filter(s=>s.label).map(s=>`<span class="tiny" style="color:${s.color||'var(--accent-line)'}">■ ${esc(s.label)}</span>`).join(' ');
   return `<svg viewBox="0 0 ${w} ${h}" width="100%" style="display:block">${g}</svg>${legend?`<div class="row wrap" style="gap:10px">${legend}</div>`:''}`;
 }
 function dayIndex(dk, baseKey){ return daysBetween(baseKey, dk); }
@@ -1053,7 +1097,10 @@ function sessionStats(h, mode, bwKg){ // h aus exerciseHistory
   let best = null; work.forEach((s,i) => { const w = loads[i]; if (w===null) return; const r = (s.reps||0) + (s.rir!==null&&s.rir!==undefined?s.rir:0); if (s.reps && s.reps<=12){ const e = w*(1+r/30); if (best===null||e>best) best=e; } });
   const volume = work.reduce((a,s,i)=>a+((loads[i]===null?(s.weightKg||0):loads[i]))*(s.reps||0),0);
   const totalReps = work.reduce((a,s)=>a+(s.reps||0),0);
-  return { top, topRaw, e1rm: best, volume, totalReps, sets: work.length };
+  // Vergleichswert ohne 12-Wdh-Grenze (gleiche Formel für alle Einheiten); ohne bekannte Last zählen die Wiederholungen
+  let score = null; work.forEach((s,i) => { const w = loads[i]; if (w===null || w<=0) return; const r = (s.reps||0) + (s.rir!==null&&s.rir!==undefined?s.rir:2); const v = w*(1+r/30); if (score===null||v>score) score=v; });
+  const loadKnown = score!==null; if (!loadKnown) score = totalReps;
+  return { top, topRaw, e1rm: best, volume, totalReps, sets: work.length, score, loadKnown };
 }
 async function exerciseStatsSeries(exId, ex, byId, bwMap){
   const hist = await exerciseHistory(exId, byId);
@@ -1062,7 +1109,7 @@ async function exerciseStatsSeries(exId, ex, byId, bwMap){
     const st = sessionStats(h, ex.loadMode, bw);
     const pr = out.length>0 && ((st.e1rm!==null && bestE!==null && st.e1rm > bestE + 1e-9) || (st.e1rm===null && bestTop!==null && st.top > bestTop + 1e-9));
     if (st.e1rm!==null && (bestE===null || st.e1rm > bestE)) bestE = st.e1rm; if (bestTop===null || st.top > bestTop) bestTop = st.top;
-    out.push({ ...st, dayKey:h.dayKey, workoutId:h.workoutId, pr, workSets:h.workSets }); }
+    out.push({ ...st, dayKey:h.dayKey, workoutId:h.workoutId, pr, workSets:h.workSets, deload:isDeloadSession(h) }); }
   return out;
 }
 // Körpergewicht zu einem Tag: letzter Wert am oder vor dem Tag, sonst der früheste danach
@@ -1111,8 +1158,9 @@ async function monthReport(mk, s){
 }
 
 const CHART_COLORS = ['#3b82f6','#f59e0b','#10b981','#a855f7','#ec4899','#06b6d4','#ef4444','#84cc16'];
-function sessionScore(x){ return x.e1rm!==null ? x.e1rm : x.top * (1 + x.totalReps/Math.max(1,x.sets)/30); } // Vergleichswert, e1RM oder Ersatz über Top-Gewicht und Ø Wdh
-function stagnationOf(ser){ // Einheiten seit dem letzten Bestwert
+function sessionScore(x){ return x.score!==undefined && x.score!==null ? x.score : (x.e1rm!==null ? x.e1rm : x.top); }
+function stagnationOf(serAll){ // Einheiten seit dem letzten Bestwert, Deload-Einheiten zählen nicht
+  const ser = serAll.filter(x => !x.deload);
   if (ser.length < 3) return { stalled:false, since:0 };
   let best = -Infinity, bestIdx = -1; ser.forEach((x,i) => { const v = sessionScore(x); if (v > best + 1e-9){ best = v; bestIdx = i; } });
   const since = ser.length - 1 - bestIdx; return { stalled: since >= 3, since };
@@ -1129,7 +1177,7 @@ async function renderFortschritt(s){
   for (const id of exIds){ const ex = exMap.get(id); if (!ex) continue; const all = await exerciseStatsSeries(id, ex, byId, bwMap); const ser = all.filter(x => x.dayKey >= fromKey); if (ser.length < 2) continue;
     if (!base || ser[0].dayKey < base) base = ser[0].dayKey; series.push({ ex, ser }); const st = stagnationOf(all); if (st.stalled) stalls.push({ ex, since:st.since, last: all[all.length-1] }); }
   base = base || fromKey;
-  const lines = series.map((x,i) => { const first = sessionScore(x.ser[0]); return { pts: x.ser.map(y => [dayIndex(y.dayKey, base), round2(sessionScore(y)/first*100)]), color: CHART_COLORS[i%CHART_COLORS.length], width:2, dots:true, dotR:2, label: x.ex.name }; });
+  const lines = series.map((x,i) => { const ser2 = x.ser.filter(y => !y.deload && Number.isFinite(sessionScore(y)) && sessionScore(y) > 0); if (ser2.length < 2) return null; const first = sessionScore(ser2[0]); return { pts: ser2.map(y => [dayIndex(y.dayKey, base), round2(sessionScore(y)/first*100)]), color: CHART_COLORS[i%CHART_COLORS.length], width:2, dots:true, dotR:2, label: x.ex.name + (x.ser.some(y=>!y.loadKnown)?' (Wdh)':'') }; }).filter(Boolean);
   const allKeys = series.flatMap(x => x.ser.map(y=>y.dayKey));
   // Gewicht (7-Tage-Schnitt) und Kalorien (Wochenschnitt) auf Doppelachse
   const bwIn = bws.filter(b => b.dayKey >= fromKey); const bwPts = []; bwIn.forEach(b => { const st = bwStats(bws, b.dayKey); if (st.avg7!==null) bwPts.push([dayIndex(b.dayKey, fromKey), round2(st.avg7)]); });
@@ -1143,7 +1191,7 @@ async function renderFortschritt(s){
       <div class="muted tiny mt">Jede Linie ist der e1RM der Übung (bei über 12 Wdh ein Ersatzwert aus Top-Gewicht und Wiederholungen), geteilt durch den Startwert. Laufen Linien waagerecht, stagniert die Übung; laufen sie zusammen, wachsen sie gleich schnell.</div></div>
     <div class="card"><h2 style="margin-top:0">Stagnation</h2>${stalls.length ? stalls.map(x => `<div class="list-item"><div><b>${esc(x.ex.name)}</b><div class="muted small">kein Bestwert seit ${x.since} Einheiten · zuletzt ${fmtNum(x.last.topRaw!==undefined?x.last.topRaw:x.last.top)} kg × ${x.last.workSets.map(w=>w.reps).join('/')}</div></div><a class="btn sm ghost" href="#verlauf/uebung/${x.ex.id}">›</a></div>`).join('') + '<div class="hint mt small">Reihenfolge der Ursachen: Schlaf und Stress, Defizit zu groß, Sätze zu nah am Versagen, dann erst Variante tauschen oder eine Woche mit einem Satz weniger.</div>' : '<div class="muted small">Keine Übung stagniert (Bestwert jeweils in den letzten 3 Einheiten).</div>'}</div>
     <div class="card"><h2 style="margin-top:0">Körpergewicht und Kalorien</h2>
-      ${bwPts.length || kcalPts.length ? svgLineChart({ h:200, series:[{pts:bwPts, color:'var(--accent)', width:2.5, label:'Gewicht Ø7 (kg, links)'}, {pts:kcalPts, color:'#f59e0b', width:2, dashed:true, axis:'right', label:'Kalorien Ø7 (rechts)'}], xTicks:xTicksFor([...bwIn.map(b=>b.dayKey), ...dayKeys], fromKey, 5), yFmt:v=>fmtNum(v,1), rFmt:v=>fmtNum(v,0) }) : '<div class="muted small">Noch keine Daten im Zeitraum.</div>'}
+      ${bwPts.length || kcalPts.length ? svgLineChart({ h:200, series:[{pts:bwPts, color:'var(--accent-line)', width:2.5, label:'Gewicht Ø7 (kg, links)'}, {pts:kcalPts, color:'#f59e0b', width:2, dashed:true, axis:'right', label:'Kalorien Ø7 (rechts)'}], xTicks:xTicksFor([...bwIn.map(b=>b.dayKey), ...dayKeys], fromKey, 5), yFmt:v=>fmtNum(v,1), rFmt:v=>fmtNum(v,0), rSpanMin:400 }) : '<div class="muted small">Noch keine Daten im Zeitraum.</div>'}
       <div class="muted tiny mt">Fällt das Gewicht bei gleichbleibenden Kalorien nicht mehr, hat sich der Verbrauch angepasst: dann greift das adaptive Ziel.</div></div>`;
   app.querySelectorAll('[data-range]').forEach(b => b.onclick = async () => { await setLocal('progressRange', b.dataset.range); render(); });
 }
@@ -1179,7 +1227,7 @@ function bwChartHtml(bws, todayKey, days){
   if (rows.length < 2) return '<div class="muted small">Mindestens zwei Wiegungen nötig.</div>';
   const pts = rows.map(r => [dayIndex(r.dayKey, base), r.kg]);
   const avg = []; rows.forEach(r => { const st = bwStats(bws, r.dayKey); if (st.avg7!==null) avg.push([dayIndex(r.dayKey, base), round2(st.avg7)]); });
-  return svgLineChart({ series:[{pts, color:'var(--prefill)', width:1, dots:true, dotR:2, label:'Tageswert'}, {pts:avg, color:'var(--accent)', width:2.5, label:'7-Tage-Schnitt'}], xTicks: xTicksFor(rows.map(r=>r.dayKey), base, 5), yFmt: v=>fmtNum(v,1) });
+  return svgLineChart({ series:[{pts, color:'var(--prefill)', width:1, dots:true, dotR:2, label:'Tageswert'}, {pts:avg, color:'var(--accent-line)', width:2.5, label:'7-Tage-Schnitt'}], xTicks: xTicksFor(rows.map(r=>r.dayKey), base, 5), yFmt: v=>fmtNum(v,1) });
 }
 async function renderBodyweightHistory(s){
   const bws = await getBodyweights(); const todayKey = dayKeyFor(now(), s.dayStartHour);
@@ -1207,15 +1255,20 @@ async function renderExerciseHistory(exId, s, exMap){
   const first = ser[0], last = ser[ser.length-1];
   app.innerHTML = `<a href="#verlauf" class="muted small">← Verlauf</a><h1>${esc(ex.name)}</h1>
     <div class="card"><div class="row" style="justify-content:space-between"><div><div class="muted tiny">${ex.loadMode==='assisted'?'Hilfe':'Top-Satz'}</div><b>${fmtNum(ex.loadMode==='assisted'?last.topRaw:last.top)} ${unit}</b></div><div><div class="muted tiny">e1RM</div><b>${last.e1rm!==null?fmtNum(last.e1rm,1)+(ex.loadMode==='per_hand'?' kg/Hand':' kg'):'–'}</b></div><div><div class="muted tiny">seit Start</div><b>${(last.top-first.top>=0?'+':'')+fmtNum(last.top-first.top)} ${ex.loadMode==='assisted'?'kg Last':unit}</b></div><div class="right"><div class="muted tiny">Einheiten</div><b>${ser.length}</b></div></div></div>
-    <div class="card"><h2 style="margin-top:0">e1RM und Top-Satz</h2>${e1.length || top.length ? svgLineChart({ series:[{pts:e1, color:'var(--accent)', width:2.5, dots:true, label:'e1RM (bester Satz, mit RIR)'}, {pts:top, color:'var(--prefill)', width:1.5, dots:true, dotR:2, label:(ex.loadMode==='assisted'?'Last (Körpergewicht − Hilfe)':'Top-Satz '+unit)}], xTicks:xTicksFor(ser.map(x=>x.dayKey), base, 5), markers:prs }) : ''}${!e1.length?'<div class="muted tiny mt">e1RM nur bei Sätzen bis 12 Wdh; PR-Marker hier über das Top-Gewicht.</div>':''}
+    <div class="card"><h2 style="margin-top:0">e1RM und Top-Satz</h2>${e1.length || top.length ? svgLineChart({ series:[{pts:e1, color:'var(--accent-line)', width:2.5, dots:true, label:'e1RM (bester Satz, mit RIR)'}, {pts:top, color:'var(--prefill)', width:1.5, dots:true, dotR:2, label:(ex.loadMode==='assisted'?'Last (Körpergewicht − Hilfe)':'Top-Satz '+unit)}], xTicks:xTicksFor(ser.map(x=>x.dayKey), base, 5), markers:prs }) : ''}${!e1.length?'<div class="muted tiny mt">e1RM nur bei Sätzen bis 12 Wdh; PR-Marker hier über das Top-Gewicht.</div>':''}
       ${ex.loadMode==='bodyweight_plus'?'<div class="muted tiny mt">Körpergewicht des Tages ist eingerechnet.</div>':''}</div>
     <div class="card"><h2 style="margin-top:0">Volumen je Einheit (kg × Wdh)</h2>${svgLineChart({ series:[{pts:vol, color:'var(--warn)', width:2, dots:true}], xTicks:xTicksFor(ser.map(x=>x.dayKey), base, 5), yMin:0 })}</div>
     <div class="card"><h2 style="margin-top:0">Einheiten</h2><table><tr><th>Tag</th><th>Sätze</th><th class="right">e1RM</th></tr>${ser.slice().reverse().map(x=>`<tr><td><a href="#verlauf/${x.workoutId}">${fmtDateShort(x.dayKey)}</a>${x.pr?' <span class="badge ok">PR</span>':''}</td><td>${x.workSets.every(w=>Math.abs((w.weightKg||0)-(x.workSets[0].weightKg||0))<0.011)?fmtNum(x.workSets[0].weightKg):x.workSets.map(w=>fmtNum(w.weightKg)).join('/')} × ${x.workSets.map(w=>w.reps).join('/')}<span class="muted tiny"> RIR ${x.workSets.map(w=>w.rir===null||w.rir===undefined?'–':w.rir).join('/')}</span></td><td class="right">${x.e1rm!==null?fmtNum(x.e1rm,1):'–'}</td></tr>`).join('')}</table></div>`;
 }
 async function renderVolume(){
-  const v = await weeklyVolume(8);
+  const v = await weeklyVolume(8); const s = await getSettings(); const lo = s.volumeTargetMin||8, hi = s.volumeTargetMax||12; const maxV = Math.max(hi+4, ...v.rows.flatMap(r => r.perWeek.slice(-2)));
+  const bar = (val, color) => `<div style="position:relative;height:14px;border-radius:7px;background:var(--line);overflow:hidden"><div style="position:absolute;left:${lo/maxV*100}%;width:${(hi-lo)/maxV*100}%;top:0;bottom:0;background:rgba(16,185,129,.25)"></div><div style="width:${Math.min(100,val/maxV*100)}%;height:100%;background:${color};border-radius:7px"></div></div>`;
+  const barsHtml = v.rows.length ? v.rows.map(r => { const cur = r.perWeek[r.perWeek.length-1], prev = r.perWeek[r.perWeek.length-2]||0; const col = cur < lo ? 'var(--warn)' : (cur > hi ? '#a855f7' : 'var(--ok)');
+      const pcol = prev < lo ? 'var(--warn)' : (prev > hi ? '#c084fc' : 'var(--ok)');
+      return `<div class="mt"><div class="row" style="justify-content:space-between"><span class="small"><b>${esc(r.muscle)}</b></span><span class="tiny muted">läuft <b>${fmtNum(cur,1)}</b> · letzte Woche <b>${fmtNum(prev,1)}</b></span></div>${bar(prev, pcol)}<div style="margin-top:3px">${bar(cur, 'var(--prefill)')}</div></div>`; }).join('') : '<div class="muted small">Noch keine Daten.</div>';
   app.innerHTML = `<a href="#verlauf" class="muted small">← Verlauf</a><h1>Wochenvolumen</h1>
-    <div class="card"><div class="muted small mb">Harte Sätze pro Muskelgruppe und Kalenderwoche. Erste Muskelgruppe einer Übung zählt voll, weitere halb. Richtwert 8–12 pro Woche.</div>
+    <div class="card"><div class="muted small">Harte Sätze je Muskelgruppe: letzte abgeschlossene Woche farbig bewertet, laufende Woche grau. Grüner Korridor ${lo}–${hi} Sätze (unter Plan → Einstellungen änderbar). Gelb = zu wenig, Lila = darüber.</div>${barsHtml}</div>
+    <div class="card"><div class="muted small mb">Letzte 8 Kalenderwochen. Erste Muskelgruppe einer Übung zählt voll, weitere halb.</div>
     ${v.rows.length ? `<div style="overflow:auto"><table><tr><th>Muskel</th>${v.wkList.map(k=>`<th class="right">${k.slice(5)}</th>`).join('')}</tr>${v.rows.map(r=>`<tr><td>${esc(r.muscle)}</td>${r.perWeek.map(x=>`<td class="right">${x?fmtNum(x,1):'·'}</td>`).join('')}</tr>`).join('')}</table></div>` : '<div class="muted small">Noch keine Daten.</div>'}</div>`;
 }
 async function renderMonth(mk, s){
@@ -1462,8 +1515,9 @@ function eanDecodeRuns(runs){ // runs: [{dark,len}], Versuch an jeder Startposit
 function eanRowRuns(gray, width, y){ // adaptive Schwelle über gleitendes Fenster
   const row = new Float32Array(width); for (let x=0;x<width;x++) row[x] = gray[y*width+x];
   const win = Math.max(16, Math.round(width/24)); const pre = new Float64Array(width+1); for (let x=0;x<width;x++) pre[x+1] = pre[x] + row[x];
+  let gmin = 255, gmax = 0; for (let x=0;x<width;x++){ if (row[x]<gmin) gmin=row[x]; if (row[x]>gmax) gmax=row[x]; } const bias = Math.max(3, (gmax-gmin)*0.08);
   const runs = []; let cur = null;
-  for (let x=0;x<width;x++){ const a = Math.max(0, x-win), b = Math.min(width, x+win); const mean = (pre[b]-pre[a])/(b-a); const dark = row[x] < mean - 6;
+  for (let x=0;x<width;x++){ const a = Math.max(0, x-win), b = Math.min(width, x+win); const mean = (pre[b]-pre[a])/(b-a); const dark = row[x] < mean - bias;
     if (cur && cur.dark===dark) cur.len++; else { cur = { dark, len:1 }; runs.push(cur); } }
   return runs;
 }
@@ -1493,9 +1547,10 @@ async function renderEssen(rest){
   if (a==='lebensmittel') return renderFoods(s);
   if (a==='ziel') return renderZiel(s, todayKey);
   const dk = (a && /^\d{4}-\d{2}-\d{2}$/.test(a)) ? a : todayKey;
-  const entries = await getDiaryDay(dk);
+  const entriesAll = await getDiaryDay(dk); const waterEntries = entriesAll.filter(e => e.kind==='water'); const entries = entriesAll.filter(e => e.kind!=='water');
   const st = await nutritionStats(s, todayKey); const tg = targetsFor(s, st);
   const tot = dayTotals(entries);
+  const nu = s.nutrition||DEFAULT_SETTINGS.nutrition; const waterMl = waterEntries.reduce((a,e)=>a+(e.grams||0),0);
   const mealKeys = Object.keys((s.nutrition&&s.nutrition.mealNames)||DEFAULT_SETTINGS.nutrition.mealNames);
   const bar = (k, label, unit) => { const v = tot[k]||0, t = tg ? tg[k] : null; const pct = t ? Math.min(100, v/t*100) : 0; return `<div class="small" style="margin-top:6px"><div class="row" style="justify-content:space-between"><span>${label}</span><span><b>${fmtNum(Math.round(v))}</b>${t?' / '+fmtNum(t):''} ${unit}</span></div><div style="height:6px;border-radius:3px;background:var(--line);overflow:hidden"><div style="width:${pct}%;height:100%;background:${v>t*1.05&&t?'var(--warn)':'var(--accent)'}"></div></div></div>`; };
   let html = `<div class="row" style="justify-content:space-between"><a class="btn sm ghost" href="#essen/${addDays(dk,-1)}">‹</a><h1 style="margin:8px 0">${dk===todayKey?'Heute':weekdayName(dk)+' '+fmtDateShort(dk)}</h1><a class="btn sm ghost" href="#essen/${addDays(dk,1)}" ${dk>=todayKey?'style="visibility:hidden"':''}>›</a></div>`;
@@ -1506,9 +1561,14 @@ async function renderEssen(rest){
     html += `<div class="card" style="padding:10px 14px"><div class="row" style="justify-content:space-between"><b>${esc(mealName(s, mk))}</b><span class="row"><span class="muted small">${fmtNum(Math.round(mt.kcal||0))} kcal</span><button class="btn sm ghost" data-mealmenu="${mk}">⋯</button><button class="btn sm primary" data-add="${mk}">+</button></span></div>
       ${es.map(e=>`<div class="list-item" data-entry="${e.id}" style="padding:7px 0"><div class="grow"><div>${esc(e.nameSnapshot)}</div><div class="muted tiny">${e.kind==='recipe'?fmtNum(e.portions)+' Portion'+(e.portions===1?'':'en'):e.kind==='quick'?'Schnelleingabe':fmtNum(e.grams)+' '+(e.unit||'g')} · E ${fmtNum(Math.round(e.nutrients.protein||0))} · KH ${fmtNum(Math.round(e.nutrients.carbs||0))} · F ${fmtNum(Math.round(e.nutrients.fat||0))}</div></div><b class="small">${fmtNum(Math.round(e.nutrients.kcal||0))}</b></div>`).join('')}</div>`;
   }
+  if (nu.waterEnabled!==false){ const goal = nu.waterGoalMl||2500; html += `<div class="card" style="padding:10px 14px"><div class="row" style="justify-content:space-between"><div><b>Wasser</b> <span class="muted small">${fmtNum(waterMl)} / ${fmtNum(goal)} ml</span></div><span class="row"><button class="btn sm ghost" data-water="250">+250</button><button class="btn sm ghost" data-water="500">+500</button>${waterMl?'<button class="btn sm ghost" data-water="-1" title="letzten Eintrag entfernen">↶</button>':''}</span></div><div style="height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:6px"><div style="width:${Math.min(100, waterMl/goal*100)}%;height:100%;background:#06b6d4"></div></div></div>`; }
   html += `<div class="card"><div class="row wrap"><a class="btn sm ghost grow" href="#essen/rezepte">Rezepte</a><a class="btn sm ghost grow" href="#essen/lebensmittel">Lebensmittel</a><button class="btn sm ghost grow" id="copyYesterday">Gestern kopieren</button></div></div>`;
   app.innerHTML = html;
   app.querySelectorAll('[data-add]').forEach(btn => btn.onclick = () => addFoodFlow(dk, btn.dataset.add, s));
+  app.querySelectorAll('[data-water]').forEach(btn => btn.onclick = async () => { const ml = Number(btn.dataset.water);
+    if (ml < 0){ const last = waterEntries.slice().sort((a,b)=>(b.createdAt||0)-(a.createdAt||0))[0]; if (last) await softDelete('diary', last); }
+    else await save('diary', { id:uuid(), dayKey:dk, meal:'wasser', kind:'water', refId:null, nameSnapshot:'Wasser', grams:ml, portions:null, unit:'ml', nutrients:{}, per100Snapshot:null, source:'water' });
+    render(); });
   app.querySelectorAll('[data-entry]').forEach(el => el.onclick = () => editEntryFlow(entries.find(e=>e.id===el.dataset.entry), s, mealKeys));
   app.querySelectorAll('[data-mealmenu]').forEach(btn => btn.onclick = async () => {
     const mk = btn.dataset.mealmenu; const es = entries.filter(e=>e.meal===mk); const meals = await getMeals();
@@ -1519,7 +1579,7 @@ async function renderEssen(rest){
       const m = meals.find(x=>x.id===mp); await saveMany('diary', m.items.map(it => ({ ...it, id:uuid(), dayKey:dk, meal:mk, source:'template' }))); render(); }
     if (pick==='clear'){ if (!confirm(`${es.length} Einträge aus ${mealName(s, mk)} löschen?`)) return; const t=now(); es.forEach(e=>e.deletedAt=t); await saveMany('diary', es); render(); }
   });
-  $('#copyYesterday').onclick = async () => { const y = await getDiaryDay(addDays(dk,-1)); if (!y.length){ toast('Gestern ist leer.', true); return; } if (!confirm(`${y.length} Einträge von gestern übernehmen?`)) return; await saveMany('diary', y.map(e => ({ ...e, id:uuid(), dayKey:dk, createdAt:undefined, updatedAt:undefined, deletedAt:null, source:'copy' }))); render(); };
+  $('#copyYesterday').onclick = async () => { const y = (await getDiaryDay(addDays(dk,-1))).filter(e => e.kind!=='water'); if (!y.length){ toast('Gestern ist leer.', true); return; } if (!confirm(`${y.length} Einträge von gestern übernehmen?`)) return; await saveMany('diary', y.map(e => ({ ...e, id:uuid(), dayKey:dk, createdAt:undefined, updatedAt:undefined, deletedAt:null, source:'copy' }))); render(); };
 }
 async function editEntryFlow(e, s, mealKeys){
   if (!e) return;
@@ -1542,7 +1602,7 @@ async function editEntryFlow(e, s, mealKeys){
 }
 // Suche + Portion → Tagebucheintrag
 async function addFoodFlow(dk, meal, s){
-  const picked = await foodSearchSheet(s, { allowQuick:true, allowRecipes:true });
+  const picked = await foodSearchSheet(s, { allowQuick:true, allowRecipes:true, meal });
   if (!picked) return;
   if (picked.kind==='quick'){ await save('diary', { id:uuid(), dayKey:dk, meal, kind:'quick', refId:null, nameSnapshot:picked.name||'Schnelleingabe', grams:null, portions:null, nutrients:picked.nutrients, per100Snapshot:null, source:'quick' }); render(); return; }
   const entry = await portionSheet(picked, s); if (!entry) return;
@@ -1562,8 +1622,11 @@ document.addEventListener('click', (ev) => { const a = ev.target.closest('[data-
 
 // Such-Sheet: Meine (Lebensmittel, Rezepte, zuletzt), Online (OFF), Barcode, Schnell
 async function foodSearchSheet(s, opts){
-  const [foods, recipes, diary] = await Promise.all([getFoods(), opts.allowRecipes ? getRecipes() : [], getDiaryAll()]);
+  const [foods, recipes, diaryAll] = await Promise.all([getFoods(), opts.allowRecipes ? getRecipes() : [], getDiaryAll()]);
+  const diary = diaryAll.filter(e => e.kind!=='water');
   const recentIds = []; diary.sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)).forEach(e => { if (e.refId && !recentIds.includes(e.refId)) recentIds.push(e.refId); });
+  // Favoriten: häufigste Lebensmittel/Rezepte in dieser Mahlzeit (letzte 90 Tage)
+  const favIds = []; if (opts.meal){ const cnt = new Map(); const cutoff = addDays(dayKeyFor(now(), s.dayStartHour), -90); diary.forEach(e => { if (e.meal===opts.meal && e.refId && e.dayKey >= cutoff) cnt.set(e.refId, (cnt.get(e.refId)||0)+1); }); [...cnt.entries()].filter(([,n])=>n>=2).sort((a,b)=>b[1]-a[1]).slice(0,8).forEach(([id]) => favIds.push(id)); }
   return new Promise(resolve => {
     const bg = document.createElement('div'); bg.className='sheet-bg';
     bg.innerHTML = `<div class="sheet"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Hinzufügen</h3><button class="btn sm ghost" data-close>✕</button></div>
@@ -1572,7 +1635,7 @@ async function foodSearchSheet(s, opts){
     $('#overlay').appendChild(bg);
     const body = bg.querySelector('#fsBody'); const done = v => { stopScan(); bg.remove(); resolve(v); };
     bg.querySelector('[data-close]').onclick = () => done(null); bg.addEventListener('click', e => { if (e.target===bg) done(null); });
-    let scanStream = null, scanTimer = null; const stopScan = () => { if (scanTimer) clearInterval(scanTimer); scanTimer=null; if (scanStream){ scanStream.getTracks().forEach(t=>t.stop()); scanStream=null; } };
+    let scanStream = null, scanTimer = null, scanGen = 0; const stopScan = () => { scanGen++; if (scanTimer) clearInterval(scanTimer); scanTimer=null; if (scanStream){ scanStream.getTracks().forEach(t=>t.stop()); scanStream=null; } };
     const itemBtn = (label, sub, attr) => `<button class="btn block mb" ${attr} style="justify-content:space-between;text-align:left;min-height:44px"><span>${esc(label)}<span class="muted tiny"> ${esc(sub||'')}</span></span><span class="muted">›</span></button>`;
     const bindFood = (root, list) => { root.querySelectorAll('[data-food]').forEach(b => b.onclick = async () => { let f = list.find(x=>x.id===b.dataset.food);
         if (f.source==='off' && !f.createdAt){ const existing = await dbGet('foods', f.id);
@@ -1586,7 +1649,9 @@ async function foodSearchSheet(s, opts){
       const listEl = body.querySelector('#fsList');
       const draw = (qRaw) => { const q = (qRaw||'').toLowerCase(); const fl = foods.filter(f => !q || f.name.toLowerCase().includes(q) || (f.brand||'').toLowerCase().includes(q)); const rl = recipes.filter(r => !q || r.name.toLowerCase().includes(q));
         let html = '';
-        if (!q && recentIds.length){ const rec = recentIds.slice(0,8).map(id => foods.find(f=>f.id===id) ? {t:'f', o:foods.find(f=>f.id===id)} : (recipes.find(r=>r.id===id) ? {t:'r', o:recipes.find(r=>r.id===id)} : null)).filter(Boolean); if (rec.length) html += `<div class="muted tiny mb">Zuletzt</div>${rec.map(x => x.t==='f' ? itemBtn(x.o.name, x.o.brand, `data-food="${x.o.id}"`) : itemBtn(x.o.name, 'Rezept', `data-recipe="${x.o.id}"`)).join('')}`; }
+        const resolve = id => foods.find(f=>f.id===id) ? {t:'f', o:foods.find(f=>f.id===id)} : (recipes.find(r=>r.id===id) ? {t:'r', o:recipes.find(r=>r.id===id)} : null);
+        if (!q && favIds.length){ const fav = favIds.map(resolve).filter(Boolean); if (fav.length) html += `<div class="muted tiny mb">Häufig bei ${esc(mealName(s, opts.meal))}</div>${fav.map(x => x.t==='f' ? itemBtn(x.o.name, x.o.brand, `data-food="${x.o.id}"`) : itemBtn(x.o.name, 'Rezept', `data-recipe="${x.o.id}"`)).join('')}`; }
+        if (!q && recentIds.length){ const rec = recentIds.filter(id => !favIds.includes(id)).slice(0,8).map(id => foods.find(f=>f.id===id) ? {t:'f', o:foods.find(f=>f.id===id)} : (recipes.find(r=>r.id===id) ? {t:'r', o:recipes.find(r=>r.id===id)} : null)).filter(Boolean); if (rec.length) html += `<div class="muted tiny mb">Zuletzt</div>${rec.map(x => x.t==='f' ? itemBtn(x.o.name, x.o.brand, `data-food="${x.o.id}"`) : itemBtn(x.o.name, 'Rezept', `data-recipe="${x.o.id}"`)).join('')}`; }
         if (rl.length) html += `<div class="muted tiny mb">Rezepte</div>${rl.slice(0,20).map(r => itemBtn(r.name, `${fmtNum(Math.round(recipeTotals(r).perServing.kcal||0))} kcal/Portion`, `data-recipe="${r.id}"`)).join('')}`;
         html += `<div class="muted tiny mb">Lebensmittel</div>${fl.slice(0,40).map(f => itemBtn(f.name, `${f.brand?f.brand+' · ':''}${fmtNum(f.per100.kcal)} kcal/100 ${f.unit||'g'}`, `data-food="${f.id}"`)).join('') || '<div class="muted small mb">nichts gefunden</div>'}`;
         html += `<button class="btn block ghost" id="fsNewFood">Neues Lebensmittel anlegen${q?': '+esc((qRaw||'').trim()):''}</button>`;
@@ -1602,7 +1667,8 @@ async function foodSearchSheet(s, opts){
       body.querySelector('#fsOGo').onclick = go; body.querySelector('#fsOQ').onkeydown = e => { if (e.key==='Enter'){ e.preventDefault(); go(); } }; body.querySelector('#fsOQ').focus();
     };
     const lookupEan = async (ean) => { const listEl = body.querySelector('#fsSList'); listEl.innerHTML = '<div class="muted small">Suche Barcode '+esc(ean)+' …</div>';
-      const local = foods.find(f => f.barcode===ean) || (await dbAll('foods')).filter(alive).find(f => f.barcode===ean || f.id==='off:'+ean); if (local){ done({ kind:'food', food:local }); return; }
+      const variants = [ean]; if (ean.length===12) variants.push('0'+ean); if (ean.length===13 && ean[0]==='0') variants.push(ean.slice(1));
+      const local = foods.find(f => variants.includes(f.barcode)) || (await dbAll('foods')).filter(alive).find(f => variants.includes(f.barcode) || variants.some(v => f.id==='off:'+v)); if (local){ done({ kind:'food', food:local }); return; }
       try { const f = await offProduct(ean); if (!f){ listEl.innerHTML = `<div class="hint warn">Barcode ${esc(ean)} nicht in Open Food Facts. <button class="btn sm" id="fsNewScan">Selbst anlegen</button></div>`; listEl.querySelector('#fsNewScan').onclick = async () => { const nf = await foodEditor(null, s, '', ean); if (nf) done({ kind:'food', food:nf }); }; return; } listEl.innerHTML = itemBtn(f.name, `${f.brand?f.brand+' · ':''}${fmtNum(f.per100.kcal)} kcal/100 g`, `data-food="${f.id}"`); bindFood(listEl, [f]); }
       catch(e){ listEl.innerHTML = `<div class="hint warn">Abfrage nicht möglich (${esc(e.message||'offline')}).</div>`; } };
     const drawScan = async () => {
@@ -1612,14 +1678,17 @@ async function foodSearchSheet(s, opts){
         <div class="row mt"><input type="text" id="fsEan" class="grow" inputmode="numeric" placeholder="EAN eintippen" autocomplete="off"><button class="btn primary" id="fsEanGo">Suchen</button></div><div id="fsSList" class="mt"></div>`;
       body.querySelector('#fsEanGo').onclick = () => { const v = body.querySelector('#fsEan').value.replace(/\D/g,''); if (v.length>=8) lookupEan(v); };
       if (!canCam) return;
-      try { scanStream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:{ ideal:'environment' }, width:{ ideal:1280 }, height:{ ideal:720 } } }); const v = body.querySelector('#fsVideo'); v.srcObject = scanStream; await v.play();
+      const gen = ++scanGen;
+      try { const stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:{ ideal:'environment' }, width:{ ideal:1280 }, height:{ ideal:720 } } });
+        const v = body.querySelector('#fsVideo'); if (gen !== scanGen || !v || !document.body.contains(v)){ stream.getTracks().forEach(t=>t.stop()); return; }
+        scanStream = stream; v.srcObject = scanStream; await v.play(); if (gen !== scanGen) return;
         const track = scanStream.getVideoTracks()[0]; try { const caps = track.getCapabilities ? track.getCapabilities() : {}; if (caps.focusMode && caps.focusMode.includes('continuous')) await track.applyConstraints({ advanced:[{ focusMode:'continuous' }] }); } catch(e){}
         const onCode = (ean) => { stopScan(); body.querySelector('#fsEan').value = ean; lookupEan(ean); };
         if (hasBD){ const det = new BarcodeDetector({ formats:['ean_13','ean_8','upc_a','upc_e'] }); let lastHit = null;
           scanTimer = setInterval(async () => { try { const codes = await det.detect(v); if (codes.length){ const ean = codes[0].rawValue; if (ean===lastHit) onCode(ean); lastHit = ean; } } catch(e){} }, 300); }
         else { const canvas = document.createElement('canvas'); let lastHit = null, hits = 0;
           scanTimer = setInterval(() => { try { const c = eanDecodeCanvas(v, canvas); if (c){ if (c===lastHit) hits++; else { lastHit = c; hits = 1; } if (hits >= 2) onCode(c); } } catch(e){} }, 250); } }
-      catch(e){ body.querySelector('#fsSList').innerHTML = `<div class="hint warn">Kamera nicht verfügbar: ${esc(e.message||e)}. Kamera-Erlaubnis in den Website-Einstellungen von Chrome prüfen.</div>`; }
+      catch(e){ const el = body.querySelector('#fsSList'); if (el) el.innerHTML = `<div class="hint warn">Kamera nicht verfügbar: ${esc(e.message||e)}. Kamera-Erlaubnis in den Website-Einstellungen von Chrome prüfen.</div>`; }
     };
     const drawQuick = () => {
       body.innerHTML = `<form id="fsQuick"><label class="f"><span>Bezeichnung (optional)</span><input name="name" type="text" placeholder="z. B. Restaurant"></label><div class="row"><label class="f grow"><span>kcal</span><input name="kcal" type="text" inputmode="decimal" required></label><label class="f grow"><span>Eiweiß g</span><input name="protein" type="text" inputmode="decimal"></label></div><div class="row"><label class="f grow"><span>KH g</span><input name="carbs" type="text" inputmode="decimal"></label><label class="f grow"><span>Fett g</span><input name="fat" type="text" inputmode="decimal"></label></div><button class="btn primary block">Hinzufügen</button></form>`;
@@ -1710,12 +1779,13 @@ async function renderZiel(s, todayKey){
       <div class="row"><label class="f grow"><span>Geschlecht</span><select name="sex">${opt('m',nu.sex,'männlich')}${opt('f',nu.sex,'weiblich')}</select></label><label class="f grow"><span>Größe cm</span><input name="heightCm" type="text" inputmode="numeric" value="${nu.heightCm||''}"></label><label class="f grow"><span>Geburtsjahr</span><input name="birthYear" type="text" inputmode="numeric" value="${nu.birthYear||''}"></label></div>
       <label class="f"><span>Aktivität (für die Formel)</span><select name="activity">${opt(1.2,nu.activity,'sitzend (1,2)')}${opt(1.4,nu.activity,'leicht aktiv, Büro + 3× Training (1,4)')}${opt(1.6,nu.activity,'aktiv, viel auf den Beinen (1,6)')}${opt(1.8,nu.activity,'sehr aktiv, körperliche Arbeit (1,8)')}</select></label>
       <label class="f"><span>Verbrauch manuell (kcal, leer = automatisch)</span><input name="tdeeOverride" type="text" inputmode="numeric" value="${nu.tdeeOverride||''}"></label>
+      <div class="row"><label class="f grow"><span>Wassertracker</span><select name="waterEnabled">${opt('1', nu.waterEnabled===false?'0':'1', 'an')}${opt('0', nu.waterEnabled===false?'0':'1', 'aus')}</select></label><label class="f grow"><span>Wasserziel ml</span><input name="waterGoalMl" type="text" inputmode="numeric" value="${nu.waterGoalMl||2500}"></label></div>
       <button class="btn primary block mt">Speichern</button></form></div>`;
   $('#zf').onsubmit = async (e) => { e.preventDefault(); const fd = new FormData(e.target);
     nu.goal = fd.get('goal'); nu.ratePct = Math.min(1, Math.max(0, parseNum(fd.get('ratePct'))||0)); if ((parseNum(fd.get('ratePct'))||0) > 1) toast('Rate auf 1 % begrenzt.'); nu.proteinPerKg = parseNum(fd.get('proteinPerKg'))||2; nu.fatPct = Math.min(0.5, Math.max(0.15, (parseNum(fd.get('fatPct'))||25)/100));
     nu.sex = fd.get('sex'); const hc = parseNum(fd.get('heightCm')), by = parseNum(fd.get('birthYear'));
     if (hc!==null && (hc<100||hc>250)){ toast('Größe zwischen 100 und 250 cm.', true); return; } if (by!==null && (by<1900||by>new Date().getFullYear()-10)){ toast('Geburtsjahr vierstellig, z. B. 1981.', true); return; }
-    nu.heightCm = hc||null; nu.birthYear = by||null; nu.activity = parseNum(fd.get('activity'))||1.4; nu.tdeeOverride = parseNum(fd.get('tdeeOverride'))||null;
+    nu.heightCm = hc||null; nu.birthYear = by||null; nu.waterEnabled = fd.get('waterEnabled')==='1'; nu.waterGoalMl = parseNum(fd.get('waterGoalMl'))||2500; nu.activity = parseNum(fd.get('activity'))||1.4; nu.tdeeOverride = parseNum(fd.get('tdeeOverride'))||null;
     await save('settings', s); toast('Gespeichert.'); render(); };
 }
 
@@ -1825,6 +1895,7 @@ async function renderSettings(s, templates){
       ${templates.filter(t=>!rot.includes(t.id)).map(t=>`<button class="btn sm ghost mt" data-radd="${t.id}">+ ${esc(t.name)}</button>`).join(' ')}</div>
     <div class="card"><form id="sf">
       <label class="f"><span>Tagesgrenze (Uhr). Einheiten und Gewicht vor dieser Stunde zählen zum Vortag.</span><input name="dayStartHour" type="text" inputmode="numeric" value="${s.dayStartHour}"></label>
+      <div class="row"><label class="f grow"><span>Volumen-Korridor von (Sätze/Woche)</span><input name="volumeTargetMin" type="text" inputmode="numeric" value="${s.volumeTargetMin||8}"></label><label class="f grow"><span>bis</span><input name="volumeTargetMax" type="text" inputmode="numeric" value="${s.volumeTargetMax||12}"></label></div>
       <div class="row"><label class="f grow"><span>Schritt Oberkörper kg</span><input name="incrementUpperKg" type="text" inputmode="decimal" value="${fmtNum(s.incrementUpperKg)}"></label>
       <label class="f grow"><span>Schritt Unterkörper kg</span><input name="incrementLowerKg" type="text" inputmode="decimal" value="${fmtNum(s.incrementLowerKg)}"></label></div>
       <div class="row"><label class="f grow"><span>Kurzhantel pro Hand kg</span><input name="dumbbellIncrementPerHandKg" type="text" inputmode="decimal" value="${fmtNum(s.dumbbellIncrementPerHandKg)}"></label>
@@ -1840,6 +1911,7 @@ async function renderSettings(s, templates){
     s.dayStartHour = Math.round(h);
     for (const k of ['incrementUpperKg','incrementLowerKg','dumbbellIncrementPerHandKg']){ const v = parseNum(fd.get(k)); if (v && v>0) s[k]=v; }
     const a = parseNum(fd.get('rirTargetMin')), b = parseNum(fd.get('rirTargetMax')); if (a!==null&&b!==null&&a<=b){ s.rirTargetMin=Math.round(a); s.rirTargetMax=Math.round(b); }
+    const vmin = parseNum(fd.get('volumeTargetMin')), vmax = parseNum(fd.get('volumeTargetMax')); if (vmin!==null&&vmax!==null&&vmin>0&&vmin<=vmax){ s.volumeTargetMin=Math.round(vmin); s.volumeTargetMax=Math.round(vmax); }
     await save('settings', s); toast('Gespeichert.'); };
 }
 
